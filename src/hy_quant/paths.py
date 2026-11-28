@@ -25,6 +25,11 @@ def catalog_dir() -> Path:
     return _from_env("HY_QUANT_CATALOG", PROJECT_ROOT / "catalog")
 
 
+def calibration_profiles_dir() -> Path:
+    """Reusable calibration profiles referenced by ``[calibration] profile = ...``."""
+    return _from_env("HY_QUANT_CALIBRATION", PROJECT_ROOT / "calibration" / "profiles")
+
+
 def default_models_dir() -> Path:
     """Default destination for converted checkpoints (git-ignored)."""
     return _from_env("HY_QUANT_MODELS", PROJECT_ROOT / "models")

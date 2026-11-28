@@ -103,20 +103,36 @@ catalog/<slug>/
 
 ## Calibration
 
-Default is 256 samples of `HuggingFaceH4/ultrachat_200k` — English chat. That is
-a poor match for a 100+ language translation model; expect better results from
-domain-matched data. Point `[calibration]` at a local JSONL instead:
+Use the shared profile — do not leave the default:
 
 ```toml
 [calibration]
-path = "calibration/multilingual.jsonl"   # relative to the project root
-text_column = "text"
-num_samples = 512
-max_seq_length = 2048
+profile = "opus-100-translation"
 ```
 
-`path` and `dataset` are mutually exclusive; a `messages` column is
-chat-template-formatted automatically instead of using `text_column`.
+It mixes 12 `Helsinki-NLP/opus-100` pairs (24 directions) as short translation
+prompts in the model's own instruction format: ~8192 rows, ~302k tokens, packed
+into `max_seq_length` blocks via `concatenate_data`. **Size calibration by token
+budget, not sample count**: opus-100 rows are ~37 tokens, so a naive
+`num_samples = 256` would be an 8k-token calibration — 35x less signal than the
+286k-token English-chat setup it replaced. Always measure before choosing:
+
+```bash
+python - <<'EOF'
+from transformers import AutoTokenizer
+from hy_quant.quantize import _load_calibration
+from hy_quant.recipes import find_recipe
+r = find_recipe("<slug>"); tok = AutoTokenizer.from_pretrained(r.model.id)
+ds = _load_calibration(r, tok)
+lens = [len(tok(t, add_special_tokens=False)["input_ids"]) for t in ds["text"]]
+print(len(ds), sum(lens), sorted(lens)[len(lens)//2])
+EOF
+```
+
+Target >= 250k tokens. Only override `num_samples` / `max_seq_length` / `split`
+when a profile is in use. For languages the profile misses (en-km, en-my, en-si,
+en-ne, en-ml, en-ka, en-hy, en-zu ...), declare `[[pairs]]` inline with the
+inference `prompt`; both are documented in the README's calibration section.
 
 ## Done means
 

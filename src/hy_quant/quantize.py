@@ -134,17 +134,73 @@ def _assert_experts_linearized(recipe: Recipe, model) -> str:
     return f"{len(linearized)} MoE module(s) linearized" if linearized else ""
 
 
-def _load_calibration(recipe: Recipe, tokenizer, num_samples: int):
-    from datasets import load_dataset
+def _format_prompt(tokenizer, prompt: str, target_lang: str, source_text: str) -> str:
+    content = prompt.format(target_lang=target_lang, source_text=source_text)
+    return tokenizer.apply_chat_template([{"role": "user", "content": content}], tokenize=False)
+
+
+def _load_pair_calibration(recipe: Recipe, tokenizer):
+    """Build the multilingual set from ``[[pairs]]`` across one dataset's configs.
+
+    Each pair reads only as many rows as it needs, and emits both directions when
+    ``bidirectional`` so one ``en-de`` config covers English->German and
+    German->English.
+    """
+    from datasets import Dataset, load_dataset
+
+    from .calibration import language_name
 
     calibration = recipe.calibration
+    per_direction = calibration.rows_per_direction
+    rows: list[dict[str, str]] = []
+
+    for pair in calibration.pairs:
+        source_code, target_code = pair.codes
+        try:
+            subset = load_dataset(
+                str(calibration.dataset), pair.config, split=f"{calibration.split}[:{per_direction}]"
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced as one readable error
+            raise HyQuantError(
+                f"{calibration.dataset}: could not load config {pair.config!r} "
+                f"(split {calibration.split!r}): {exc}"
+            ) from None
+        if "translation" not in subset.column_names:
+            raise HyQuantError(
+                f"{calibration.dataset}/{pair.config}: expected a 'translation' column for [[pairs]], "
+                f"got {subset.column_names}"
+            )
+        for row in subset:
+            translation = row["translation"]
+            for src, tgt in pair.directions:
+                text = translation.get(src)
+                if not text:
+                    continue
+                rows.append({"text": _format_prompt(tokenizer, calibration.prompt, language_name(tgt), text)})
+
+    if not rows:
+        raise HyQuantError(
+            f"{calibration.dataset}: the configured [[pairs]] produced no samples; "
+            f"check that the configs and split exist"
+        )
+    dataset = Dataset.from_list(rows).shuffle(seed=42)
+    return dataset.select(range(min(calibration.num_samples, len(dataset))))
+
+
+def _load_calibration(recipe: Recipe, tokenizer):
+    calibration = recipe.calibration
+    if calibration.pairs:
+        return _load_pair_calibration(recipe, tokenizer)
+
+    from datasets import load_dataset
+
     if calibration.path:
         from .paths import project_root
 
         source = str((project_root() / calibration.path).resolve())
         dataset = load_dataset("json", data_files=source, split="train")
     else:
-        split = f"{calibration.split}[:{num_samples}]"
+        split = f"{calibration.split}[:{calibration.num_samples}]"
         dataset = load_dataset(str(calibration.dataset), split=split)
 
     if "messages" in dataset.column_names:
@@ -165,15 +221,22 @@ def _oneshot_kwargs(recipe: Recipe, scheme: Scheme, model, dataset, output_dir: 
         "dataset": dataset,
         "recipe": build_modifier(scheme, recipe.quant.ignore, recipe.quant.gptq),
         "max_seq_length": seq_len,
-        "num_calibration_samples": num_samples,
         "output_dir": str(output_dir),
     }
+    if not recipe.calibration.concatenate_data:
+        # With packing, `num_samples` counts source rows and the dataset holds far
+        # fewer sequences, so passing it would only trigger a misleading
+        # "requested N samples but the dataset has M" warning. Packed datasets are
+        # consumed whole.
+        kwargs["num_calibration_samples"] = num_samples
     if recipe.quant.pipeline:
         kwargs["pipeline"] = recipe.quant.pipeline
     if recipe.quant.moe_calibrate_all_experts:
         kwargs["moe_calibrate_all_experts"] = True
     if recipe.quant.min_tokens_per_module is not None:
         kwargs["min_tokens_per_module"] = recipe.quant.min_tokens_per_module
+    if recipe.calibration.concatenate_data:
+        kwargs["concatenate_data"] = True
     return kwargs
 
 
@@ -203,6 +266,7 @@ def _plan_rows(recipe: Recipe, scheme: Scheme, models_root: Path, samples: int, 
         ("calibration", f"{samples} samples · {calibration.source} · max_seq_length {seq_len}"),
         ("oneshot", ", ".join(tuning for tuning in (
             f"pipeline={recipe.quant.pipeline or 'independent'}",
+            "concatenate_data" if recipe.calibration.concatenate_data else "",
             "moe_calibrate_all_experts" if recipe.quant.moe_calibrate_all_experts else "",
             f"min_tokens_per_module={recipe.quant.min_tokens_per_module}"
             if recipe.quant.min_tokens_per_module is not None else "",
@@ -278,7 +342,7 @@ def convert(
 
     reporter.step("data", recipe.calibration.source, f"{samples} samples", "\033[36m")
     with reporter.phase("data") as slot:
-        dataset = _load_calibration(recipe, tokenizer, samples)
+        dataset = _load_calibration(recipe, tokenizer)
         slot["detail"] = f"{len(dataset)} rows"
 
     from llmcompressor import oneshot

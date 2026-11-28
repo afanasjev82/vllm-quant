@@ -20,10 +20,9 @@ low_cpu_mem_usage = true
 dtype = "bfloat16"
 
 [calibration]
-dataset = "HuggingFaceH4/ultrachat_200k"
-split = "train_sft"
-num_samples = 256
-max_seq_length = 2048
+# Multilingual translation prompts in the model's own instruction format.
+# See calibration/profiles/opus-100-translation.toml for coverage and rationale.
+profile = "opus-100-translation"
 
 [quant]
 # MoE router gates stay in original precision to preserve routing stability.

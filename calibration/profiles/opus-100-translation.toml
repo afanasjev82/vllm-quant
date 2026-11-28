@@ -1,0 +1,68 @@
+# Multilingual translation calibration for the Hy-MT model family.
+#
+# Why not English chat: these models are asked to translate between 100+ languages.
+# Calibrating on English chat leaves the activation statistics of every non-English
+# token, script and language pair unrepresented -- which is exactly what NVFP4's
+# static activation scales and GPTQ's per-layer Hessian need to see.
+#
+# Why opus-100: real parallel sentences, one config per language pair, small enough
+# to stream a few hundred rows per direction.
+#
+# Token budget: these are single sentences, ~33 tokens each once formatted. The
+# previous English-chat setup used 256 x ~1116 = ~286k tokens; 8192 x ~33 = ~270k,
+# so the budget is preserved. `concatenate_data` packs those short rows into
+# max_seq_length blocks, so the calibration does ~130 forward passes instead of
+# 8192 -- the packing is what makes a sample count this high affordable.
+#
+# Coverage: 12 configs = 24 directions, spanning Germanic/Romance/Slavic/Turkic
+# languages, CJK, Arabic and Hebrew (RTL), Devanagari, Thai (no word spacing) and
+# Vietnamese (heavy diacritics). Swap in low-resource pairs (en-km, en-my, en-si,
+# en-ne, en-ml, en-ka, en-hy, en-zu ...) if a specific deployment needs them.
+
+dataset = "Helsinki-NLP/opus-100"
+split = "train"
+num_samples = 8192
+max_seq_length = 2048
+concatenate_data = true
+
+# The instruction the models are prompted with at inference time (see the model
+# cards). Both placeholders are required; the source text is appended after it.
+prompt = """Translate the following text into {target_lang}. Note that you should only output the translated result without any additional explanation:
+
+{source_text}"""
+
+[[pairs]]
+config = "de-en"
+
+[[pairs]]
+config = "en-fr"
+
+[[pairs]]
+config = "en-es"
+
+[[pairs]]
+config = "en-ru"
+
+[[pairs]]
+config = "en-zh"
+
+[[pairs]]
+config = "en-ja"
+
+[[pairs]]
+config = "en-ko"
+
+[[pairs]]
+config = "en-vi"
+
+[[pairs]]
+config = "en-th"
+
+[[pairs]]
+config = "en-tr"
+
+[[pairs]]
+config = "ar-en"
+
+[[pairs]]
+config = "en-hi"

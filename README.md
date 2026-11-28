@@ -228,21 +228,62 @@ dampening_frac = 0.01
 actorder = "static"                # try "group" for better accuracy, slower quantize
 ```
 
-**Calibration matters more than any knob.** The recipes use 256 samples of
-`HuggingFaceH4/ultrachat_200k` — English chat, a weak match for a 100+ language
-translation model. Point `[calibration]` at domain-matched text instead:
+**Calibration matters more than any knob.** These models translate between 100+
+Languages, so calibrating on English chat leaves the activation statistics of every
+non-English script and language pair unrepresented — which is exactly what NVFP4's
+static activation scales and GPTQ's per-layer Hessian need to see.
+
+The catalog therefore uses a shared **calibration profile**,
+`calibration/profiles/opus-100-translation.toml`:
 
 ```toml
 [calibration]
-path = "calibration/multilingual.jsonl"   # relative to the project root
-text_column = "text"
-num_samples = 512
-max_seq_length = 2048
+profile = "opus-100-translation"
 ```
 
-`path` and `dataset` are mutually exclusive. 512 samples is the llm-compressor
-default and is usually worth the extra calibration time; `--num-samples` overrides
-without editing the recipe.
+The profile mixes 12 `Helsinki-NLP/opus-100` language pairs (24 directions) in the
+model's own instruction format, covering Germanic/Romance/Slavic/Turkic, CJK,
+Arabic and Hebrew (RTL), Devanagari, Thai (no word spacing) and Vietnamese
+(diacritics). Sizing is by **token budget**, not sample count: these are single
+sentences (~37 tokens), so 8192 rows ≈ 302k tokens — the same budget the old
+256 × ~1116-token English-chat setup had. `concatenate_data = true` packs those
+short rows into `max_seq_length` blocks, so calibration runs ~150 forward passes
+instead of 8192.
+
+A profile owns the data; a recipe may only override `num_samples`,
+`max_seq_length` and `split`:
+
+```toml
+[calibration]
+profile = "opus-100-translation"
+num_samples = 4096          # cheaper, still ~150k tokens
+```
+
+For anything the profile does not cover, declare pairs inline (any dataset with a
+`{"translation": {src: ..., tgt: ...}}` column and `src-tgt` configs):
+
+```toml
+[calibration]
+dataset = "Helsinki-NLP/opus-100"
+split = "train"
+num_samples = 4096
+max_seq_length = 2048
+concatenate_data = true
+prompt = """Translate the following text into {target_lang}. Note that you should only output the translated result without any additional explanation:
+
+{source_text}"""
+
+[[pairs]]
+config = "en-km"              # bidirectional by default
+
+[[pairs]]
+config = "en-my"
+bidirectional = false
+```
+
+A plain local file works too — `path` instead of `dataset` (`text_column`, or a
+`messages` column that is chat-template formatted automatically). `path`,
+`dataset` and `profile` are mutually exclusive.
 
 ## Model cards
 
