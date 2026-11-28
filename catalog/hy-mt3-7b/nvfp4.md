@@ -17,8 +17,10 @@ This is a calibrated **NVFP4 (`W4A4` — E2M1 weights & activations with E4M3 mi
 * **Base Model:** `${model.id}` (${model.size} parameters, `${model.architecture}` architecture)
 * **Method:** NVFP4 (`W4A4`, group size 16, FP8 micro-block scales) via `llmcompressor`; activation scales are calibrated, so the checkpoint is not data-free
 * **Ignored Layers:** ${quant.ignore} kept in original precision
-* **Calibration Dataset:** ${calibration.num_samples} samples from `${calibration.dataset}` (`max_seq_length=${calibration.max_seq_length}`)
+* **Calibration Dataset:** ${calibration.num_samples} multilingual sentences (${calibration.source}, `max_seq_length=${calibration.max_seq_length}`, packed)
 * **Runtime requirement:** `transformers>=5.6.0` for native `hunyuan_v1_dense` support
+
+Calibration uses short parallel sentences in the model's own instruction format across Germanic, Romance, Slavic and Turkic languages, CJK, Arabic and Hebrew, Devanagari, Thai and Vietnamese, so the quantized activation statistics cover the scripts this model is actually used on.
 
 ## Deployment with vLLM (DGX Spark / GB10)
 
