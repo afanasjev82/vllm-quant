@@ -1,0 +1,15 @@
+# Converted / quantized checkpoints: large binaries, never tracked.
+models/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+
+# llm-compressor scratch space for offloaded weights during conversion
+offload_folder/
+.offload*/
+*.lock.tmp
