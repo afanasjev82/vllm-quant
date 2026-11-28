@@ -35,6 +35,11 @@ UV_NO_SYNC=1 uv run --no-sync hy-quant list
 ls -la --time-style=+%m-%d_%H:%M models/*/model.safetensors   # 11-21 = stale
 ```
 
+**`hy-quant list` says `converted` for Hy-MT2-30B-A3B right now — it is lying.**
+The status column only checks that `model.safetensors` exists, so the stale Nov 21
+checkpoint satisfies it. Trust the mtime, not the status, until that model has
+been rebuilt.
+
 ## Why the 30B MoE conversion failed — OOM
 
 The `Hy-MT2-30B-A3B-W4A16-Marlin` reconversion ran 04:26 → 06:05 and was **killed
