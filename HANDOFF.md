@@ -1,194 +1,136 @@
-# HANDOFF — finish the multilingual reconversion of the Hy-MT checkpoints
+# HANDOFF — all six Hy-MT checkpoints rebuilt with the prompt + reference calibration
 
-Written 2026-11-28 06:10 (+02:00). Everything below is verified against the
-running system unless explicitly marked **hypothesis**.
+Closed 2026-11-28 13:30 (+02:00). Nothing is in flight. This file records what was
+done and the facts worth keeping for the next conversion.
 
-## Objective
+## Result
 
-Every checkpoint in `models/` must be re-quantized with the new **multilingual**
-calibration (opus-100, 24 language directions) instead of the old English-chat
-calibration, then re-uploaded to the Hugging Face Hub.
+Every checkpoint was re-quantized with the current calibration profile (a row is a
+complete exchange: translation instruction + reference translation as the
+assistant turn + end-of-sequence token, sampled across the whole split) and
+uploaded. Each Hub repo matches its local output by LFS `sha256`.
 
-Total scope: 6 outputs (4 models × their declared schemes).
-
-## State right now
-
-Nothing is running. The queue script was paused deliberately; the GPU is idle.
-
-| Output | Local weights | Calibration | On Hub |
-|---|---|---|---|
-| `Hy-MT2-7B-W4A16-Marlin` | ✅ 11-28 04:26 (fresh) | multilingual | ✅ pushed, hash-verified |
-| `Hy-MT2-30B-A3B-W4A16-Marlin` | ❌ **11-21 08:12 (STALE)** | English chat | ✅ holds the stale weights |
-| `Hy-MT3-7B-W4A16-Marlin` | ✅ 11-28 04:03 (fresh) | multilingual | ✅ pushed, hash-verified |
-| `Hy-MT3-7B-NVFP4` | ✅ 11-28 04:10 (fresh) | multilingual | ✅ pushed, hash-verified |
-| `Hy-MT3-30B-A3B-W4A16-Marlin` | — never built | — | — |
-| `Hy-MT3-30B-A3B-NVFP4` | — never built | — | — |
-
-So **3 of 6 are done**. The remaining work is the two 30B-A3B MoE models, plus
-recovering the failed Hy-MT2-30B-A3B run.
-
-Verify any time with:
-
-```bash
-cd /home/russel/projects/hy-quant
-UV_NO_SYNC=1 uv run --no-sync hy-quant list
-ls -la --time-style=+%m-%d_%H:%M models/*/model.safetensors   # 11-21 = stale
-```
-
-**`hy-quant list` says `converted` for Hy-MT2-30B-A3B right now — it is lying.**
-The status column only checks that `model.safetensors` exists, so the stale Nov 21
-checkpoint satisfies it. Trust the mtime, not the status, until that model has
-been rebuilt.
-
-## Why the 30B MoE conversion failed — OOM
-
-The `Hy-MT2-30B-A3B-W4A16-Marlin` reconversion ran 04:26 → 06:05 and was **killed
-by the kernel OOM killer at layer 41 of 48**, after ~1h38m. Evidence:
-
-```
-dmesg: Out of memory: Killed process 3209124 (hy-quant)
-       total-vm:123696056kB, anon-rss:60347348kB
-systemd: Failed with result 'oom-kill'
-```
-
-`anon-rss: 60.3 GB` is almost exactly the bf16 size of the 30B model, i.e. the
-process was holding the full CPU-resident model (`device_map = "none"`) when it
-needed its calibration working set on top.
-
-Contributors, in order of confidence:
-
-1. **60 GB of bf16 weights held in anonymous RAM.** Confirmed by the RSS figure.
-   The machine has 121 GB total; at OOM time ~48 GB was already in use by other
-   processes, leaving too little headroom.
-2. **2× larger per-sequence activations than the original successful run.**
-   The old (Nov 21) run used 256 individual ~1116-token samples. The new profile
-   uses `concatenate_data = true` at `max_seq_length = 2048`, so the sequential
-   pipeline caches 143 sequences of 2048 tokens. **Hypothesis** that this is the
-   decisive delta — the earlier run succeeded on the same hardware with the same
-   model, and token *count* is nearly identical (286k vs 293k), so the difference
-   is per-sequence length, not total data.
-3. Per-layer GPTQ Hessians for 128 experts (~4–5 GB). `GPTQModifier` does free
-   them per module (`base.py:387`), so this is a steady-state cost, not a leak.
-
-Not the cause: the calibration row count, and `moe_calibrate_all_experts` (that
-was already the llm-compressor default in the successful Nov 21 run).
-
-## Recommended remediation
-
-Free RAM first — **this alone may be enough**:
-
-```bash
-free -g      # want >= 100 GB available before starting a 30B job
-```
-
-Close other memory consumers (editors/LSPs, browsers, leftover `tail -f`).
-
-If it still OOMs, lower the per-sequence activation footprint. `max_seq_length`
-only affects calibration; with opus-100 rows at ~37 tokens, packing to 512
-preserves the token budget with 4× shorter sequences (measured):
-
-| `max_seq_length` | packed sequences | tokens |
+| Output | Hub commit | Quantization time |
 |---|---|---|
-| 2048 | 143 | 293k |
-| 512 | 586 | 300k |
+| `afanasjev/Hy-MT3-7B-NVFP4` | `1744207b` | 7 min |
+| `afanasjev/Hy-MT3-7B-W4A16-Marlin` | `0b90b43f` | 18 min |
+| `afanasjev/Hy-MT2-7B-W4A16-Marlin` | `7ded21dd` | 19 min |
+| `afanasjev/Hy-MT2-30B-A3B-W4A16-Marlin` | `a1868489` | 1 h 51 min |
+| `afanasjev/Hy-MT3-30B-A3B-W4A16-Marlin` (new repo) | `57c1c680` | 1 h 53 min |
+| `afanasjev/Hy-MT3-30B-A3B-NVFP4` (new repo) | `590961cc` | 47 min |
 
-Override per run without touching the recipe:
-
-```bash
-UV_NO_SYNC=1 uv run --no-sync hy-quant convert hy-mt3-30b-a3b -s w4a16 \
-    --force --max-seq-length 512 --num-samples 8192
-```
-
-Last resort, if RAM is still insufficient: disk offload. llm-compressor supports
-`device_map="auto_offload"` + `offload_folder` + `max_memory` (see its
-"Kimi-K2.6 NVFP4" docs). This is **not implemented** in this repo — the CLI's
-`--device-map auto_offload` passes no `offload_folder`, so it would need a small
-change in `_load_model()` in `src/hy_quant/quantize.py`. Do not attempt this
-unless the cheaper options fail.
-
-## Remaining work, in order
-
-Run one job at a time — the GPU is exclusive. Rough timings observed on this box
-(GB10, cu132): 7B W4A16 ≈ 17 min, 7B NVFP4 ≈ 7 min, 30B-A3B ≈ 1.5–3 h.
+`hy-quant list` is the source of truth for local state. It reports `stale` for
+weights whose `calibration.json` is missing or does not match the recipe.
 
 ```bash
 cd /home/russel/projects/hy-quant
-
-# 1) Recover Hy-MT2-30B-A3B (the OOM victim). Watch memory during the run.
-UV_NO_SYNC=1 uv run --no-sync hy-quant convert hy-mt2-30b-a3b -s w4a16 \
-    --force --max-seq-length 512
-UV_NO_SYNC=1 uv run --no-sync hy-quant upload  hy-mt2-30b-a3b -s w4a16
-
-# 2) Hy-MT3-30B-A3B W4A16 (usable on any NVIDIA card)
-UV_NO_SYNC=1 uv run --no-sync hy-quant convert hy-mt3-30b-a3b -s w4a16 \
-    --force --max-seq-length 512
-UV_NO_SYNC=1 uv run --no-sync hy-quant upload  hy-mt3-30b-a3b -s w4a16
-
-# 3) Hy-MT3-30B-A3B NVFP4 (Blackwell only; runs after W4A16 so the broadly
-#    usable variant is published first)
-UV_NO_SYNC=1 uv run --no-sync hy-quant convert hy-mt3-30b-a3b -s nvfp4 \
-    --force --max-seq-length 512
-UV_NO_SYNC=1 uv run --no-sync hy-quant upload  hy-mt3-30b-a3b -s nvfp4
+.venv/bin/hy-quant --no-color list
+.venv/bin/hy-quant upload --all        # uploads only what differs from the Hub
 ```
 
-Then `hy-quant list` should show all 6 converted, and:
+The run's queue log is `models/reconvert-chain.log` (git-ignored).
+
+## The calibration set
 
 ```bash
-UV_NO_SYNC=1 uv run --no-sync hy-quant upload --all --dry-run   # all should be no-ops
+.venv/bin/hy-quant calibration hy-mt3-7b        # tokenizer only, no GPU
 ```
 
-## Gotchas that already bit us
+| Tokenizer family | Rows | Tokens | Packed sequences (2048) | sha256 of rendered rows |
+|---|---|---|---|---|
+| 7B (`hunyuan_v1_dense`) | 6144 | 394,564 | 198 | `536bc0e5…0079888` |
+| 30B-A3B (`hy_v3`) | 6144 | 444,533 | 223 | `f9299cf7…c58e6be0` |
 
-- **`hy-quant` is not on `PATH`.** Use `UV_NO_SYNC=1 uv run --no-sync hy-quant …`
-  or `.venv/bin/hy-quant …`. A bare `hy-quant` exits 127.
-- **Do not trust `$?` inside `$(date)` in a queue script.** The previous queue
-  reported `exit=0` for the OOM-killed job because `echo "… $(date) exit=$?"`
-  expands `$(date)` first, so `$?` was *date's* status. Capture the exit code in
-  a variable on its own line.
-- **`convert` skips an existing output.** Always pass `--force` when re-quantizing.
-  A skipped run still refreshes `README.md`, which makes it look like it worked —
-  check the weights' mtime.
+256 rows per direction × 24 directions. hy-quant tokenizes and packs the rows
+itself (whole rows, every block starts at a request) and hands llm-compressor an
+`input_ids` dataset with `num_calibration_samples=None`. Do **not** pass
+`--num-samples` or `--max-seq-length` for anything that gets uploaded: the card's
+"Reproduce" command does not carry overrides.
+
+## Memory: why the 30B run was OOM-killed, and what a 30B job needs
+
+An earlier attempt on 2026-11-28 (04:26 → 06:05, before the queue recorded above)
+at `Hy-MT2-30B-A3B-W4A16-Marlin` was killed by the kernel OOM
+killer at layer 41 of 48. It was a capacity problem, not a leak and not sequence
+length:
+
+- A 30B-A3B conversion grows by about 1.4 GiB per layer and peaks near **93 GiB**
+  (used + swap). The successful Nov 21 run shows the same curve; it fit because
+  everything else on the machine held about 12 GiB.
+- At the time of the kill the smartech-translate vLLM stack was up and held roughly
+  40 GiB of unified memory. With the stack down, all three 30B jobs on 2026-11-28
+  ran to completion. `MemAvailable` at exit was 107–108 GiB after the two W4A16
+  jobs and 86 GiB after the NVFP4 job, so re-check the preflight before chaining
+  another 30B job. Stop
+  the stack (`./stop.sh` in smartech-translate) before a 30B job and start it
+  again afterwards.
+- `--max-seq-length 512` does not help: the activation cache scales with total
+  tokens (about 2 GB either way). Run at the recipe default of 2048.
+- On Nov 21 this machine twice hung and rebooted under memory exhaustion instead
+  of OOM-killing. Run a watchdog for every 30B job: abort `hy-quant` when
+  `MemAvailable` drops below 6 GiB.
+
+Preflight for a 30B job: `MemAvailable` ≥ 100 GiB and no vLLM container.
+
+```bash
+awk '/MemAvailable/{printf "%.0f GiB\n",$2/1048576}' /proc/meminfo
+docker ps --format '{{.Names}}' | grep -Ei 'vllm|ltengine'    # must print nothing
+```
+
+Not tried, only if the footprint must come down later: `layerwise_compression=True`
+in `_oneshot_kwargs` (test on a 7B model first).
+
+## Running a job by hand
+
+```bash
+cd /home/russel/projects/hy-quant
+.venv/bin/hy-quant convert hy-mt2-30b-a3b -s w4a16 --force
+.venv/bin/hy-quant upload  hy-mt2-30b-a3b -s w4a16 --dry-run     # then without --dry-run
+```
+
+After each convert: the output's `calibration.json` exists, `hy-quant list` says
+`converted`, and `models/<name>.log` has no WARNING about a sample count.
+
+## Gotchas
+
+- **`hy-quant` is not on `PATH`.** Use `.venv/bin/hy-quant …`.
+- **Do not trust `$?` inside `$(date)` in a queue script.** Capture the exit code
+  in a variable on its own line.
+- **`convert` skips an existing output.** Pass `--force` when re-quantizing. A
+  stale output is skipped with its card left untouched.
 - **Check `models/*.log` after every run.** llm-compressor's console output is
-  suppressed to ERROR; the per-output log (e.g.
-  `models/Hy-MT3-30B-A3B-W4A16-Marlin.log`) has the real detail.
-- **Upload change detection compares LFS `sha256`** (commit `9640375`). A
-  reconversion keeps file sizes identical, so before that fix any re-upload would
-  have been silently skipped. If an upload says "already matches", verify the
-  remote hash rather than trusting it.
+  suppressed to ERROR; the per-output log has the detail. The log appends across
+  runs — look at the timestamps.
+- **Upload change detection compares LFS `sha256`** (commit `9640375`).
 - **`HF_TOKEN`** comes from `.env` (git-ignored) or the environment.
-  `upload --dry-run` prints the resolved repo, file count, size and a redacted
-  token — use it before any real push.
-- **`models/` is git-ignored.** Never commit weights; the repo holds only
-  `catalog/`, `calibration/`, `src/` and docs.
+- **`models/` is git-ignored.**
+- A VS Code black formatter (line length 88) is attached to this venv; the repo
+  uses ruff at 120 columns. Do not commit its reflows.
 
 ## Facts worth not rediscovering
 
 - Both 30B MoE recipes need `load_context = true` so llm-compressor linearizes the
-  fused 3-D expert weights; the pipeline aborts if any fused MoE module survives
-  (`_assert_experts_linearized`). Without it a conversion "succeeds" while leaving
-  every expert in bfloat16.
-- `hy_v3` = Hy-MT2/Hy-MT3-30B-A3B; `hunyuan_v1_dense` = the 7B models. Both are
-  native in transformers ≥ 5.6.
-- Calibration is a shared profile: `calibration/profiles/opus-100-translation.toml`
-  (12 pairs → 24 directions, 8192 rows, ~300k tokens). Recipes reference it with
-  `[calibration] profile = "opus-100-translation"` and may override only
-  `num_samples` / `max_seq_length` / `split`.
-- Packed datasets are consumed whole: `num_calibration_samples=None`
-  (commit `da47961`). Omitting the argument let llm-compressor's default of 512
-  silently truncate the set.
+  fused 3-D expert weights. The pipeline aborts on a surviving fused MoE module
+  only when the recipe also sets `moe_calibrate_all_experts = true`.
+- `hy_v3` = Hy-MT2/Hy-MT3-30B-A3B; `hunyuan_v1_dense` = the 7B models. The two
+  families have different tokenizers and chat templates; the hy_v3 template only
+  writes the end-of-sequence token in training mode, so `calibration.render_row`
+  appends it.
+- No Hy-MT checkpoint ships MTP weights, and vLLM rejects Hy-MT2/3-1.8B as a draft
+  model (vocabulary size mismatch), so speculative decoding stays off.
+- There is no translation-quality benchmark in the repo. A throwaway 96-sentence
+  comparison (`models/mt_eval.py`, git-ignored; results in
+  `models/reconvert-chain.log`) gave chrF against the reference of 44.43 for
+  unquantized Hy-MT3-7B, 44.51 for its W4A16 output and 45.48 for its NVFP4
+  output; the previous prompt-only calibration gave 44.26 and 44.88. That is no
+  regression and no measurable gain. The 30B outputs were not measured.
 
-## Before declaring done
+## Checks that closed this run
 
-- [ ] All 6 outputs `converted` in `hy-quant list`.
-- [ ] Every `model.safetensors` mtime is from today (11-28), none from 11-21.
-- [ ] Each output dir has a `README.md` mentioning `opus-100` and the 24 directions.
-- [ ] `hy-quant upload --all --dry-run` reports every repo as already matching.
-- [ ] `git status` clean; changes committed with `fix(...)` / `feat(...)` messages.
-
-## Reference
-
-- Skills (loaded automatically in this workspace): `.github/skills/add-model`,
-  `.github/skills/write-model-card`.
-- README sections "Choosing settings for the hardware" and "Calibration" explain
-  the scheme/hardware fit and the profile design.
-- Session note with the original queue plan: `/memories/session/hy-quant-reconvert-queue.md`.
+- `hy-quant list`: 6/6 `converted`, none `stale`.
+- Every output has `calibration.json` with the sha256 from the table above.
+- Every `README.md` says "6144 multilingual sentence pairs".
+- `hy-quant upload --all` reports every repo as already matching (`--dry-run`
+  does not compare with the Hub; a plain run uploads only what differs).
+- smartech-translate vLLM stack is back up, serving `afanasjev/Hy-MT3-7B-NVFP4`
+  at Hub commit `1744207b`.
