@@ -1,15 +1,19 @@
 """Model-card rendering.
 
-Each output has one Markdown template in ``cards/<slug>-<scheme>.md`` written in
-plain prose, with ``${dotted.key}`` placeholders filled from the recipe. Templates
-own all the wording (including the deployment command, which is hardware-specific
-and therefore not derivable from metadata); the recipe owns the facts.
+Each catalog entry owns one Markdown template per scheme, next to its
+``recipe.toml``::
 
-Placeholders are lowercase (``${model.id}``, ``${scheme.summary}``). Anything that
-does not look like a placeholder — ``$``, ``${UPPER_CASE}`` shell variables such as
-``${CUTE_DSL_ARCH}``, JSON braces — is copied through verbatim, so deployment
-snippets can be written naturally. Unknown *lowercase* placeholders are an error,
-which catches typos in a template.
+    catalog/hy-mt3-30b-a3b/nvfp4.md
+
+Templates are plain prose with ``${dotted.key}`` placeholders filled from the
+recipe. They own all the wording (including the deployment command, which is
+hardware-specific and therefore not derivable from metadata); the recipe owns the
+facts.
+
+Placeholders are lowercase (``${model.id}``, ``${scheme.summary}``). Anything else
+— ``$``, ``${UPPER_CASE}`` shell variables such as ``${CUTE_DSL_ARCH}``, JSON
+braces — is copied through verbatim, so deployment snippets read naturally. An
+unknown *lowercase* placeholder is an error, which catches template typos.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ def build_context(recipe: Recipe, scheme: Scheme, models_root: Path) -> dict[str
     calibration = recipe.calibration
     card = recipe.card_for(scheme)
     if card is None:
-        raise HyQuantError(f"{recipe.path.name}: no [cards.{scheme.name}] section")
+        raise HyQuantError(f"{recipe.slug}: no [cards.{scheme.name}] section")
 
     if model.active_params:
         size = f"{model.params} ({model.active_params})"
@@ -55,8 +59,9 @@ def build_context(recipe: Recipe, scheme: Scheme, models_root: Path) -> dict[str
         "scheme.scheme_id": scheme.scheme_id,
         "quant.ignore": ", ".join(f"`{pattern}`" for pattern in recipe.quant.ignore) or "none",
         "quant.pipeline": recipe.quant.pipeline or "independent",
-        "calibration.dataset": calibration.dataset,
-        "calibration.split": calibration.split,
+        "calibration.dataset": calibration.dataset or "",
+        "calibration.split": calibration.split if calibration.dataset else "",
+        "calibration.source": calibration.source,
         "calibration.num_samples": str(calibration.num_samples),
         "calibration.max_seq_length": str(calibration.max_seq_length),
         "card.repo": card.repo,
@@ -68,16 +73,17 @@ def build_context(recipe: Recipe, scheme: Scheme, models_root: Path) -> dict[str
     }
 
 
-def render(recipe: Recipe, scheme: Scheme, *, models_root: Path, cards_root: Path | None = None) -> str:
+def render(recipe: Recipe, scheme: Scheme, *, models_root: Path) -> str:
     """Render the model card for ``recipe`` x ``scheme`` and return it as text."""
-    template_path = card_template_path(recipe, scheme, cards_root)
+    template_path = card_template_path(recipe, scheme)
     try:
         template_text = template_path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        siblings = sorted(path.name for path in template_path.parent.glob("*.md")) if template_path.parent.is_dir() else []
+        siblings = sorted(path.name for path in recipe.entry_dir.glob("*.md"))
         raise HyQuantError(
             f"card template not found: {template_path}\n"
-            f"available templates: {', '.join(siblings) or 'none'}"
+            f"available templates in {recipe.entry_dir}: {', '.join(siblings) or 'none'}\n"
+            f"create it, or point [cards.{scheme.name}] template at an existing file"
         ) from None
 
     context = build_context(recipe, scheme, models_root)
@@ -94,18 +100,11 @@ def render(recipe: Recipe, scheme: Scheme, *, models_root: Path, cards_root: Pat
     return rendered
 
 
-def write_card(
-    recipe: Recipe,
-    scheme: Scheme,
-    destination: Path | str,
-    *,
-    models_root: Path,
-    cards_root: Path | None = None,
-) -> Path:
+def write_card(recipe: Recipe, scheme: Scheme, destination: Path | str, *, models_root: Path) -> Path:
     """Render the model card into ``destination`` (usually ``<output>/README.md``)."""
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(render(recipe, scheme, models_root=models_root, cards_root=cards_root), encoding="utf-8")
+    destination.write_text(render(recipe, scheme, models_root=models_root), encoding="utf-8")
     return destination
 
 

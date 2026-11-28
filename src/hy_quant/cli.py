@@ -1,12 +1,13 @@
 """``hy-quant`` command line interface.
 
-    hy-quant list                              # recipe x scheme matrix and status
-    hy-quant schemes                           # quantization schemes and their hardware needs
-    hy-quant convert hy-mt3-30b-a3b            # all schemes declared by that recipe
+    hy-quant list                              # catalog x scheme matrix and status
+    hy-quant schemes                           # quantization schemes and hardware needs
+    hy-quant convert hy-mt3-30b-a3b            # every scheme declared by that model
     hy-quant convert hy-mt3-30b-a3b -s nvfp4   # one scheme
     hy-quant convert --all --dry-run           # preview everything
     hy-quant upload hy-mt3-30b-a3b -s nvfp4    # push a converted checkpoint to the Hub
     hy-quant card hy-mt3-30b-a3b -s nvfp4      # print a model card without converting
+    hy-quant new my-model --model-id org/repo  # scaffold a catalog entry
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ from pathlib import Path
 
 from . import __version__, cards, env, paths, publish, quantize
 from .errors import HyQuantError
-from .recipes import Recipe, find_recipe, load_recipes
+from .recipes import RECIPE_FILENAME, Recipe, find_recipe, load_recipes, load_recipe
+from .report import Reporter, format_bytes
 from .schemes import SCHEMES, Scheme, resolve_scheme
 
 EPILOG = """\
@@ -31,9 +33,10 @@ examples:
   hy-quant upload hy-mt3-30b-a3b --scheme nvfp4 --dry-run
   hy-quant upload --all --private
   hy-quant card hy-mt3-30b-a3b --scheme nvfp4 --write
+  hy-quant new my-model --model-id acme/My-Model --schemes w4a16 nvfp4
 
-converted checkpoints land in models/ (git-ignored); recipes live in recipes/
-and model-card templates in cards/. HF_TOKEN is read from the environment or
+the catalog (one directory per base model) is committed; converted checkpoints
+land in models/ and are git-ignored. HF_TOKEN is read from the environment or
 from .env (see .env.example).
 """
 
@@ -41,100 +44,75 @@ from .env (see .env.example).
 # --------------------------------------------------------------------------- #
 # Parser
 # --------------------------------------------------------------------------- #
+def _common(model_arg: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument(model_arg, nargs="*", metavar="MODEL", help="catalog slug(s) or paths to a recipe.toml")
+    parser.add_argument("--all", action="store_true", help="every model in the catalog")
+    parser.add_argument("-s", "--scheme", nargs="+", metavar="SCHEME", help="scheme(s); default: all in the recipe")
+    return parser
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hy-quant",
-        description="Recipe-driven llm-compressor wrapper for Hunyuan Hy-MT translation models.",
+        description=(
+            "Recipe-driven llm-compressor wrapper: quantize a model to W4A16/NVFP4 "
+            "compressed-tensors for vLLM, and publish it to the Hugging Face Hub."
+        ),
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
-    recipe_dirs = parser.add_argument_group("directory overrides")
-    recipe_dirs.add_argument("--recipes-dir", type=Path, help="where *.toml recipes live (default: recipes/)")
-    recipe_dirs.add_argument("--cards-dir", type=Path, help="where *.md card templates live (default: cards/)")
-    recipe_dirs.add_argument("--models-dir", type=Path, help="where converted checkpoints go (default: models/)")
-    recipe_dirs.add_argument(
+    overrides = parser.add_argument_group("directory overrides")
+    overrides.add_argument("--catalog-dir", type=Path, help="where <slug>/recipe.toml entries live (default: catalog/)")
+    overrides.add_argument("--models-dir", type=Path, help="where converted checkpoints go (default: models/)")
+    overrides.add_argument(
         "--env-file",
         type=Path,
-        help="environment file to load before doing anything (default: .env; use /dev/null to disable)",
+        help="environment file to load first (default: .env; use /dev/null to disable)",
     )
+    overrides.add_argument("--no-color", action="store_true", help="disable ANSI colours (also honours NO_COLOR)")
 
     subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    list_parser = subparsers.add_parser(
-        "list",
-        help="show every recipe, its schemes and whether the output exists",
-        description="Show every recipe, its schemes and whether the output exists.",
-    )
+    list_parser = subparsers.add_parser("list", help="show the catalog, its schemes and conversion status")
     list_parser.set_defaults(handler=cmd_list)
 
-    schemes_parser = subparsers.add_parser(
-        "schemes",
-        help="show the available quantization schemes and their hardware requirements",
-        description="Show the available quantization schemes and their hardware requirements.",
-    )
+    schemes_parser = subparsers.add_parser("schemes", help="show quantization schemes and hardware requirements")
     schemes_parser.set_defaults(handler=cmd_schemes)
 
     convert_parser = subparsers.add_parser(
         "convert",
+        parents=[_common("models")],
         help="quantize one or more models",
         description="Quantize one or more models. Existing outputs are skipped unless --force is given.",
     )
-    convert_parser.add_argument("recipes", nargs="*", metavar="RECIPE", help="recipe slug(s) or paths to *.toml")
-    convert_parser.add_argument(
-        "--all", action="store_true", help="convert every recipe in the recipes directory"
-    )
-    convert_parser.add_argument(
-        "-s",
-        "--scheme",
-        nargs="+",
-        metavar="SCHEME",
-        help=f"scheme(s) to apply; default: every scheme declared by the recipe. See `hy-quant schemes`.",
-    )
     convert_parser.add_argument("--force", action="store_true", help="re-quantize even if weights already exist")
-    convert_parser.add_argument(
-        "--dry-run", action="store_true", help="print the conversion plan without loading anything"
-    )
+    convert_parser.add_argument("--dry-run", action="store_true", help="print the plan without loading anything")
     convert_parser.add_argument("--num-samples", type=int, help="override the calibration sample count")
     convert_parser.add_argument("--max-seq-length", type=int, help="override the calibration sequence length")
     convert_parser.add_argument(
-        "--device-map",
-        choices=("none", "cuda", "cpu", "auto", "auto_offload"),
-        help="override the recipe's device_map",
+        "--device-map", choices=("none", "cuda", "cpu", "auto", "auto_offload"), help="override device_map"
     )
     convert_parser.add_argument("--no-card", action="store_true", help="skip writing README.md into the output")
+    convert_parser.add_argument(
+        "--verbose", action="store_true", help="show llm-compressor's own log on the console (also saved to the output)"
+    )
     convert_parser.set_defaults(handler=cmd_convert)
-
-    card_parser = subparsers.add_parser(
-        "card",
-        help="render a model card without converting",
-        description="Render a model card (README.md) for a recipe and scheme.",
-    )
-    card_parser.add_argument("recipes", nargs="*", metavar="RECIPE", help="recipe slug(s) or paths to *.toml")
-    card_parser.add_argument("--all", action="store_true", help="render every card of every recipe")
-    card_parser.add_argument("-s", "--scheme", nargs="+", metavar="SCHEME", help="scheme(s); default: all in recipe")
-    card_parser.add_argument(
-        "--write",
-        action="store_true",
-        help="write into the output directory instead of printing to stdout",
-    )
-    card_parser.add_argument("-o", "--output", type=Path, help="write to this exact path (implies --write)")
-    card_parser.set_defaults(handler=cmd_card)
 
     upload_parser = subparsers.add_parser(
         "upload",
         aliases=["publish"],
+        parents=[_common("models")],
         help="upload converted checkpoints to the Hugging Face Hub",
         description=(
-            "Upload converted checkpoints to the Hugging Face Hub. The target repository comes from the "
-            "recipe's [cards.<scheme>] repo, unless --repo or --namespace overrides it. "
-            "The token is read from $HF_TOKEN, $HUGGING_FACE_HUB_TOKEN, .env, or a previous `hf login`."
+            "Upload converted checkpoints to the Hugging Face Hub. The repository comes from the "
+            "recipe's [cards.<scheme>] section unless --repo/--namespace overrides it. Repositories "
+            "already matching the local output are skipped unless --force is given. The token is "
+            "read from $HF_TOKEN, $HUGGING_FACE_HUB_TOKEN, .env, or a previous `hf login`."
         ),
     )
-    upload_parser.add_argument("recipes", nargs="*", metavar="RECIPE", help="recipe slug(s) or paths to *.toml")
-    upload_parser.add_argument("--all", action="store_true", help="upload every converted output of every recipe")
-    upload_parser.add_argument("-s", "--scheme", nargs="+", metavar="SCHEME", help="scheme(s); default: all in recipe")
     upload_parser.add_argument("--repo", metavar="NAMESPACE/NAME", help="override the repository id")
     upload_parser.add_argument("--namespace", metavar="USER", help="replace the namespace of every repository id")
     upload_parser.add_argument(
@@ -146,8 +124,33 @@ def build_parser() -> argparse.ArgumentParser:
     upload_parser.add_argument("--revision", help="branch to push to (default: main)")
     upload_parser.add_argument("--commit-message", help="commit message for the upload")
     upload_parser.add_argument("--create-pr", action="store_true", help="open a pull request instead of pushing")
+    upload_parser.add_argument("--force", action="store_true", help="upload even if the repository already matches")
     upload_parser.add_argument("--dry-run", action="store_true", help="show what would be uploaded, upload nothing")
     upload_parser.set_defaults(handler=cmd_upload)
+
+    card_parser = subparsers.add_parser(
+        "card", parents=[_common("models")], help="render a model card without converting"
+    )
+    card_parser.add_argument("--write", action="store_true", help="write into the output directory")
+    card_parser.add_argument("-o", "--output", type=Path, help="write to this exact path (implies --write)")
+    card_parser.set_defaults(handler=cmd_card)
+
+    new_parser = subparsers.add_parser(
+        "new",
+        help="scaffold a catalog entry (recipe.toml + card templates)",
+        description="Create catalog/<slug>/recipe.toml and one card template per scheme.",
+    )
+    new_parser.add_argument("slug", help="catalog directory name, e.g. hy-mt3-1.8b")
+    new_parser.add_argument("--model-id", required=True, help="Hub model id, e.g. tencent/Hy-MT3-1.8B")
+    new_parser.add_argument("--name", help="output/model name (default: derived from --model-id)")
+    new_parser.add_argument("--schemes", nargs="+", default=["w4a16"], help="schemes to support (default: w4a16)")
+    new_parser.add_argument("--family", help="model family, used in served-model-name (default: slug prefix)")
+    new_parser.add_argument("--architecture", default="unknown")
+    new_parser.add_argument("--params", default="")
+    new_parser.add_argument("--active-params", default="")
+    new_parser.add_argument("--namespace", default="afanasjev", help="Hub namespace for the card repos")
+    new_parser.add_argument("--force", action="store_true", help="overwrite an existing entry")
+    new_parser.set_defaults(handler=cmd_new)
 
     return parser
 
@@ -155,18 +158,23 @@ def build_parser() -> argparse.ArgumentParser:
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
+def _reporter(args: argparse.Namespace) -> Reporter:
+    color = False if getattr(args, "no_color", False) else None
+    return Reporter(color=color)
+
+
 def _models_root(args: argparse.Namespace) -> Path:
     return (args.models_dir or paths.default_models_dir()).resolve()
 
 
-def _select_recipes(args: argparse.Namespace) -> list[Recipe]:
-    if args.all and args.recipes:
-        raise HyQuantError("pass either recipe names or --all, not both")
+def _select_models(args: argparse.Namespace) -> list[Recipe]:
+    if args.all and args.models:
+        raise HyQuantError("pass either model names or --all, not both")
     if args.all:
-        return load_recipes(args.recipes_dir)
-    if not args.recipes:
-        raise HyQuantError("no recipe given; pass a slug, a path to a *.toml file, or --all")
-    return [find_recipe(name, args.recipes_dir) for name in args.recipes]
+        return load_recipes(args.catalog_dir)
+    if not args.models:
+        raise HyQuantError("no model given; pass a catalog slug, a recipe.toml path, or --all")
+    return [find_recipe(name, args.catalog_dir) for name in args.models]
 
 
 def _select_schemes(recipe: Recipe, requested: list[str] | None) -> list[Scheme]:
@@ -177,57 +185,65 @@ def _select_schemes(recipe: Recipe, requested: list[str] | None) -> list[Scheme]
     if missing:
         declared = ", ".join(scheme.name for scheme in recipe.schemes)
         raise HyQuantError(
-            f"{recipe.path.name} does not declare scheme(s) {missing}; it supports: {declared}. "
-            f"Add the scheme to 'schemes = [...]' (and a [cards.<scheme>] section) to enable it."
+            f"{recipe.slug} does not declare scheme(s) {missing}; it supports: {declared}. "
+            f"Add the scheme to 'schemes = [...]' (and a [cards.<scheme>] section with a template) to enable it."
         )
     return schemes
 
 
-def _table(rows: list[tuple[str, ...]], headers: tuple[str, ...]) -> str:
-    widths = [max(len(row[i]) for row in rows + [headers]) for i in range(len(headers))]
-    lines = ["  ".join(cell.ljust(width) for cell, width in zip(headers, widths)).rstrip()]
-    lines.append("  ".join("-" * width for width in widths))
-    lines.extend("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
-    return "\n".join(lines)
+def _pairs(args: argparse.Namespace) -> list[tuple[Recipe, Scheme]]:
+    return [(recipe, scheme) for recipe in _select_models(args) for scheme in _select_schemes(recipe, args.scheme)]
 
 
 # --------------------------------------------------------------------------- #
 # Commands
 # --------------------------------------------------------------------------- #
 def cmd_list(args: argparse.Namespace) -> int:
+    reporter = _reporter(args)
     models_root = _models_root(args)
-    rows: list[tuple[str, ...]] = []
-    for recipe in load_recipes(args.recipes_dir):
+    rows = []
+    converted = 0
+    for recipe in load_recipes(args.catalog_dir):
         for scheme in recipe.schemes:
             output = recipe.output_dir(scheme, models_root)
-            status = "done" if quantize.looks_converted(output) else "missing"
-            rows.append((recipe.slug, scheme.name, recipe.model.id, str(output.relative_to(Path.cwd())), status))
+            done = quantize.looks_converted(output)
+            if done:
+                converted += 1
+                files, total = quantize.inventory(output)
+                status, size = "converted", format_bytes(total)
+            else:
+                status, size = "missing", "-"
+            rows.append([recipe.slug, scheme.name, recipe.model.id, status, size])
 
-    print(_table(rows, ("RECIPE", "SCHEME", "BASE MODEL", "OUTPUT", "STATUS")))
-    print(f"\n{len(rows)} output(s) · models dir: {models_root}")
+    reporter.rule("catalog")
+    reporter.table(["MODEL", "SCHEME", "BASE MODEL", "STATUS", "SIZE"], rows)
+    reporter.line()
+    reporter.line(f"  {converted}/{len(rows)} outputs converted · {models_root}")
     return 0
 
 
 def cmd_schemes(args: argparse.Namespace) -> int:
+    reporter = _reporter(args)
     rows = [
-        (scheme.name, ", ".join(scheme.aliases) or "-", scheme.title, "Blackwell" if scheme.requires_blackwell else "any")
+        [scheme.name, ", ".join(scheme.aliases) or "-", scheme.title, "Blackwell" if scheme.requires_blackwell else "any"]
         for scheme in SCHEMES
     ]
-    print(_table(rows, ("SCHEME", "ALIASES", "DESCRIPTION", "GPU")))
-    print()
+    reporter.rule("schemes")
+    reporter.table(["SCHEME", "ALIASES", "DESCRIPTION", "GPU"], rows)
+    reporter.line()
     for scheme in SCHEMES:
-        print(f"{scheme.name}: {scheme.summary}\n  output suffix: {scheme.suffix}")
+        reporter.line(f"  {reporter.paint(scheme.name, '\033[1m')}  ->  {scheme.suffix}")
+        reporter.line(f"    {scheme.summary}")
     return 0
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
-    recipes = _select_recipes(args)
+    reporter = _reporter(args)
     models_root = _models_root(args)
-    plans = [(recipe, scheme) for recipe in recipes for scheme in _select_schemes(recipe, args.scheme)]
+    pairs = _pairs(args)
 
     failures = 0
-    for recipe, scheme in plans:
-        print(f"== {recipe.slug} · {scheme.name}")
+    for recipe, scheme in pairs:
         try:
             quantize.convert(
                 recipe,
@@ -239,69 +255,41 @@ def cmd_convert(args: argparse.Namespace) -> int:
                 device_map=args.device_map,
                 write_card=not args.no_card,
                 dry_run=args.dry_run,
-                cards_root=args.cards_dir,
+                verbose=args.verbose,
+                reporter=reporter,
             )
         except HyQuantError as exc:
             failures += 1
-            print(f"error {exc}", file=sys.stderr)
+            reporter.line()
+            reporter.step("error", str(exc), tag_color="\033[31m")
+        reporter.line()
 
     if failures:
-        print(f"\n{failures} of {len(plans)} conversion(s) failed", file=sys.stderr)
+        print(f"{failures} of {len(pairs)} conversion(s) failed", file=sys.stderr)
         return 1
     return 0
 
 
-def cmd_card(args: argparse.Namespace) -> int:
-    recipes = _select_recipes(args)
-    models_root = _models_root(args)
-    pairs = [(recipe, scheme) for recipe in recipes for scheme in _select_schemes(recipe, args.scheme)]
-
-    if args.output and len(pairs) > 1:
-        raise HyQuantError("--output takes a single card; use --write to place each card in its output directory")
-
-    for recipe, scheme in pairs:
-        text = cards.render(recipe, scheme, models_root=models_root, cards_root=args.cards_dir)
-        if args.output:
-            destination = Path(args.output)
-        elif args.write:
-            destination = cards.card_destination(recipe, scheme, models_root)
-        else:
-            if len(pairs) > 1:
-                print(f"<!-- {recipe.slug} · {scheme.name} -->")
-            print(text)
-            continue
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(text, encoding="utf-8")
-        print(f"wrote {destination}")
-    return 0
-
-
 def cmd_upload(args: argparse.Namespace) -> int:
-    recipes = _select_recipes(args)
+    reporter = _reporter(args)
     models_root = _models_root(args)
-    plans = [(recipe, scheme) for recipe in recipes for scheme in _select_schemes(recipe, args.scheme)]
+    pairs = _pairs(args)
+    namespace = args.namespace or os.environ.get("HF_NAMESPACE") or None
 
-    if args.repo and len(plans) > 1:
+    if args.repo and len(pairs) > 1:
         raise HyQuantError("--repo targets a single output; use --namespace to retarget several")
 
     failures = 0
-    uploaded = 0
-    namespace = args.namespace or os.environ.get("HF_NAMESPACE") or None
-    for recipe, scheme in plans:
+    for recipe, scheme in pairs:
         output_dir = recipe.output_dir(scheme, models_root)
         if not quantize.looks_converted(output_dir):
             if args.all:
-                print(f"skip  {output_dir.name}: not converted yet")
+                reporter.step("skip", f"{output_dir.name}: not converted yet", "", "\033[33m")
                 continue
             failures += 1
-            print(
-                f"error {output_dir.name}: not converted yet; run "
-                f"`hy-quant convert {recipe.slug} -s {scheme.name}` first",
-                file=sys.stderr,
-            )
+            reporter.step("error", f"{output_dir.name}: not converted yet", tag_color="\033[31m")
+            reporter.step("hint", f"hy-quant convert {recipe.slug} -s {scheme.name}", tag_color="\033[36m")
             continue
-
-        print(f"== {recipe.slug} · {scheme.name}")
         try:
             publish.publish(
                 recipe,
@@ -313,19 +301,162 @@ def cmd_upload(args: argparse.Namespace) -> int:
                 revision=args.revision,
                 commit_message=args.commit_message,
                 create_pr=args.create_pr,
+                force=args.force,
                 dry_run=args.dry_run,
-                cards_root=args.cards_dir,
+                reporter=reporter,
             )
-            uploaded += 1
         except HyQuantError as exc:
             failures += 1
-            print(f"error {exc}", file=sys.stderr)
+            reporter.line()
+            reporter.step("error", str(exc), tag_color="\033[31m")
+        reporter.line()
 
     if failures:
-        print(f"\n{failures} of {len(plans)} upload(s) failed", file=sys.stderr)
+        print(f"{failures} of {len(pairs)} upload(s) failed", file=sys.stderr)
         return 1
-    if not uploaded:
-        print("nothing to upload", file=sys.stderr)
+    return 0
+
+
+def cmd_card(args: argparse.Namespace) -> int:
+    models_root = _models_root(args)
+    pairs = _pairs(args)
+    if args.output and len(pairs) > 1:
+        raise HyQuantError("--output takes a single card; use --write to place each card in its output directory")
+
+    skipped = 0
+    for recipe, scheme in pairs:
+        text = cards.render(recipe, scheme, models_root=models_root)
+        if args.output:
+            destination = Path(args.output)
+        elif args.write:
+            destination = cards.card_destination(recipe, scheme, models_root)
+            if not destination.parent.is_dir():
+                # Do not create empty output directories for models that were never converted.
+                print(f"skip {destination.parent.name}: not converted yet")
+                skipped += 1
+                continue
+        else:
+            if len(pairs) > 1:
+                print(f"<!-- {recipe.slug} · {scheme.name} -->")
+            print(text)
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(text, encoding="utf-8")
+        print(f"wrote {destination}")
+    return 0 if not skipped or skipped < len(pairs) else 0
+
+
+CARD_STUB = """---
+base_model: ${model.id}
+base_model_relation: quantized
+license: ${model.license}
+pipeline_tag: text-generation
+library_name: transformers
+quantized_by: ${card.author}
+tags:
+${card.tags}
+---
+
+# ${output.name}
+
+TODO: one sentence on what the base model is and what this quantization buys.
+
+## Quantization Details
+* **Base Model:** `${model.id}` (${model.size} parameters, `${model.architecture}` architecture)
+* **Method:** ${scheme.title} via `llmcompressor`
+* **Ignored Layers:** ${quant.ignore} kept in original precision
+* **Calibration Dataset:** ${calibration.num_samples} samples from `${calibration.source}` (`max_seq_length=${calibration.max_seq_length}`)
+
+## Deployment with vLLM
+
+TODO: paste the vllm serve command that fits this model on the target GPU, and
+delete this line. Keep it inside one fenced bash block.
+
+```bash
+vllm serve ${card.repo} \\
+  --tensor-parallel-size=1 \\
+  --served-model-name=${model.family} \\
+  --trust-remote-code
+```
+
+## Reproduce
+
+```bash
+${command}
+```
+
+## License
+Inherits the **${model.license}** license from [${model.id}](https://huggingface.co/${model.id}).
+"""
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    reporter = _reporter(args)
+    catalog = (args.catalog_dir or paths.catalog_dir()).resolve()
+    entry = catalog / args.slug
+    if entry.exists() and not args.force:
+        raise HyQuantError(f"{entry} already exists; pass --force to overwrite")
+
+    schemes = [resolve_scheme(name) for name in args.schemes]
+    model_name = args.name or args.model_id.split("/")[-1]
+    family = args.family or args.slug.split("-")[0]
+
+    lines = [
+        "# Scaffolded by `hy-quant new`. Fill in TODO values before converting.",
+        f'schemes = [{", ".join(f'"{scheme.name}"' for scheme in schemes)}]',
+        "",
+        "[model]",
+        f'id = "{args.model_id}"',
+        f'name = "{model_name}"',
+        f'family = "{family}"',
+        f'architecture = "{args.architecture}"',
+        f'params = "{args.params}"',
+    ]
+    if args.active_params:
+        lines.append(f'active_params = "{args.active_params}"')
+    lines += [
+        'license = "apache-2.0"',
+        "trust_remote_code = true",
+        "# TODO: set true for MoE models whose experts are fused 3-D parameters (e.g. hy_v3)",
+        "load_context = false",
+        'device_map = "cuda"',
+        "",
+        "[calibration]",
+        'dataset = "HuggingFaceH4/ultrachat_200k"',
+        'split = "train_sft"',
+        "num_samples = 256",
+        "max_seq_length = 2048",
+        "",
+        "[quant]",
+        'ignore = ["lm_head"]',
+        "",
+    ]
+    for scheme in schemes:
+        repo_name = f"{args.namespace}/{model_name}{scheme.suffix}"
+        tags = [args.slug.split("-")[0], scheme.name, "compressed-tensors", "vllm"]
+        lines += [
+            f"[cards.{scheme.name}]",
+            f'repo = "{repo_name}"',
+            "tags = [" + ", ".join(f'"{tag}"' for tag in tags) + "]",
+            "",
+        ]
+
+    entry.mkdir(parents=True, exist_ok=True)
+    (entry / RECIPE_FILENAME).write_text("\n".join(lines), encoding="utf-8")
+    for scheme in schemes:
+        (entry / f"{scheme.name}.md").write_text(CARD_STUB, encoding="utf-8")
+
+    reporter.rule(f"new catalog entry · {args.slug}")
+    reporter.kv(
+        [
+            ("recipe", str(entry / RECIPE_FILENAME)),
+            ("cards", ", ".join(f"{scheme.name}.md" for scheme in schemes)),
+        ]
+    )
+    reporter.line()
+    reporter.step("next", "fill in the TODOs, then:", tag_color="\033[36m")
+    reporter.step("", f"hy-quant convert {args.slug} --dry-run", "")
+    reporter.step("", f"hy-quant card {args.slug} -s {schemes[0].name}", "")
     return 0
 
 
@@ -335,6 +466,8 @@ def cmd_upload(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.no_color:
+        os.environ["NO_COLOR"] = "1"
     try:
         env.load_dotenv(args.env_file)
         return args.handler(args)

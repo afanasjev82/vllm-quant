@@ -75,7 +75,9 @@ NVFP4 = Scheme(
 
 SCHEMES: tuple[Scheme, ...] = (W4A16, NVFP4)
 
-_BY_NAME = {alias: scheme for scheme in SCHEMES for alias in (scheme.name, *scheme.aliases)}
+_BY_NAME = {
+    alias: scheme for scheme in SCHEMES for alias in (scheme.name, *scheme.aliases)
+}
 
 
 def resolve_scheme(name: str) -> Scheme:
@@ -84,21 +86,35 @@ def resolve_scheme(name: str) -> Scheme:
         return _BY_NAME[name.strip().lower()]
     except KeyError:
         known = ", ".join(sorted(_BY_NAME))
-        raise HyQuantError(f"unknown scheme {name!r}; known schemes and aliases: {known}") from None
+        raise HyQuantError(
+            f"unknown scheme {name!r}; known schemes and aliases: {known}"
+        ) from None
 
 
-def build_modifier(scheme: Scheme, ignore: Sequence[str]):
+def build_modifier(scheme: Scheme, ignore: Sequence[str], gptq=None):
     """Instantiate the llm-compressor modifier for ``scheme``.
 
-    Imports are intentionally local: ``hy-quant list`` and ``hy-quant card`` must
-    stay fast and work on machines without a working CUDA install.
+    Imports are intentionally local: ``hy-quant list``, ``hy-quant card`` and
+    ``convert --dry-run`` must stay fast and work on machines without CUDA.
     """
     from llmcompressor.modifiers.quantization import GPTQModifier, QuantizationModifier
 
-    modifiers = {"GPTQModifier": GPTQModifier, "QuantizationModifier": QuantizationModifier}
+    modifiers = {
+        "GPTQModifier": GPTQModifier,
+        "QuantizationModifier": QuantizationModifier,
+    }
     try:
         modifier_cls = modifiers[scheme.modifier]
     except KeyError:  # pragma: no cover - guards against a half-added scheme
-        raise HyQuantError(f"scheme {scheme.name!r} names an unknown modifier {scheme.modifier!r}") from None
+        raise HyQuantError(
+            f"scheme {scheme.name!r} names an unknown modifier {scheme.modifier!r}"
+        ) from None
 
-    return modifier_cls(targets="Linear", scheme=scheme.scheme_id, ignore=list(ignore))
+    kwargs = {"targets": "Linear", "scheme": scheme.scheme_id, "ignore": list(ignore)}
+    if scheme.modifier == "GPTQModifier" and gptq is not None:
+        kwargs |= {
+            "block_size": gptq.block_size,
+            "dampening_frac": gptq.dampening_frac,
+            "actorder": None if gptq.actorder == "none" else gptq.actorder,
+        }
+    return modifier_cls(**kwargs)

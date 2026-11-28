@@ -4,10 +4,14 @@ Uses ``huggingface_hub`` directly instead of shelling out to the ``hf`` CLI: the
 token comes from the same ``.env`` the rest of the project reads, the repo id
 defaults to the one in the recipe's card section, and a missing or read-only token
 produces one clear message instead of a subprocess traceback.
+
+Re-publishing is cheap: the remote file list is compared with the local one and
+the upload is skipped when every file already matches (``--force`` overrides).
 """
 
 from __future__ import annotations
 
+import fnmatch
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,8 +20,9 @@ from pathlib import Path
 from . import cards
 from .env import redact
 from .errors import HyQuantError
-from .quantize import looks_converted
+from .quantize import inventory, looks_converted
 from .recipes import Recipe
+from .report import Reporter, format_bytes
 from .schemes import Scheme
 
 Progress = Callable[[str], None]
@@ -42,8 +47,10 @@ class PublishResult:
     repo_id: str
     url: str
     dry_run: bool = False
+    unchanged: bool = False
     files: int = 0
     bytes: int = 0
+    commit_url: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -68,7 +75,7 @@ def resolve_repo_id(recipe: Recipe, scheme: Scheme, repo: str | None, namespace:
     explicit = repo or (card.repo if card else None)
     if not explicit:
         raise HyQuantError(
-            f"{recipe.path.name}: no [cards.{scheme.name}] section, so there is no default repository; "
+            f"{recipe.slug}: no [cards.{scheme.name}] section, so there is no default repository; "
             f"pass --repo <namespace>/<name>"
         )
     explicit = explicit.strip().rstrip("/")
@@ -79,18 +86,28 @@ def resolve_repo_id(recipe: Recipe, scheme: Scheme, repo: str | None, namespace:
     return explicit
 
 
-def _inventory(directory: Path) -> tuple[list[Path], int]:
-    files = [path for path in sorted(directory.rglob("*")) if path.is_file()]
-    return files, sum(path.stat().st_size for path in files)
+def uploadable_files(directory: Path) -> list[Path]:
+    """Local files that would be pushed, with ``IGNORE_PATTERNS`` applied."""
+    files = []
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(directory).as_posix()
+        if any(fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(relative, f"*/{pattern}") for pattern in IGNORE_PATTERNS):
+            continue
+        files.append(path)
+    return files
 
 
-def _human(size: int) -> str:
-    value = float(size)
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if value < 1024 or unit == "TiB":
-            return f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} TiB"  # pragma: no cover
+def _remote_sizes(api, repo_id: str, revision: str | None) -> dict[str, int] | None:
+    """Remote ``{path: size}``, or ``None`` when the repository does not exist yet."""
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    try:
+        items = api.list_repo_tree(repo_id, repo_type="model", recursive=True, expand=True, revision=revision)
+        return {item.path: item.size for item in items if hasattr(item, "size")}
+    except RepositoryNotFoundError:
+        return None
 
 
 def _hf_cli_equivalent(repo_id: str, directory: Path, private: bool) -> str:
@@ -113,14 +130,16 @@ def publish(
     commit_message: str | None = None,
     create_pr: bool = False,
     token: str | None = None,
+    force: bool = False,
     dry_run: bool = False,
-    cards_root: Path | None = None,
-    progress: Progress = print,
+    reporter: Reporter | None = None,
 ) -> PublishResult:
     """Upload one converted checkpoint folder to the Hub."""
+    reporter = reporter or Reporter()
     output_dir = recipe.output_dir(scheme, models_root)
     repo_id = resolve_repo_id(recipe, scheme, repo, namespace)
-    is_private = private if private is not None else bool(recipe.card_for(scheme) and recipe.card_for(scheme).private)
+    card = recipe.card_for(scheme)
+    is_private = private if private is not None else bool(card and card.private)
     url = f"https://huggingface.co/{repo_id}"
 
     if not output_dir.is_dir():
@@ -129,23 +148,33 @@ def publish(
         raise HyQuantError(f"{output_dir} has no model.safetensors; it is not a finished conversion")
 
     readme = output_dir / "README.md"
-    if not readme.is_file() and recipe.card_for(scheme) is not None:
-        cards.write_card(recipe, scheme, readme, models_root=models_root, cards_root=cards_root)
-        progress(f"card  rendered {readme.name} from the template")
+    if not readme.is_file() and card is not None:
+        cards.write_card(recipe, scheme, readme, models_root=models_root)
 
-    files, total_bytes = _inventory(output_dir)
+    files = uploadable_files(output_dir)
     if not files:
         raise HyQuantError(f"{output_dir} is empty")
+    total_bytes = sum(path.stat().st_size for path in files)
+    local = {path.relative_to(output_dir).as_posix(): path.stat().st_size for path in files}
 
-    hint = _hf_cli_equivalent(repo_id, output_dir, is_private)
-    if dry_run:
-        progress(f"plan  {output_dir.name} -> {repo_id} ({'private' if is_private else 'public'})")
-        progress(f"      files   {len(files)} ({_human(total_bytes)})")
-        progress(f"      token   {redact(token if token is not None else resolve_token())}")
-        progress(f"      cli     {hint}")
-        return PublishResult(recipe.slug, scheme.name, repo_id, url, dry_run=True, files=len(files), bytes=total_bytes)
+    reporter.rule(f"{recipe.slug} · {scheme.name} · upload")
+    reporter.kv(
+        [
+            ("repo", f"{repo_id}  ({'private' if is_private else 'public'})"),
+            ("local", f"{output_dir.name}  ({len(files)} files · {format_bytes(total_bytes)})"),
+            ("revision", revision or "main"),
+        ]
+    )
 
     resolved = resolve_token(token)
+    if dry_run:
+        reporter.line()
+        reporter.step("token", redact(token if token is not None else resolved), tag_color="\033[36m")
+        reporter.step("cli", _hf_cli_equivalent(repo_id, output_dir, is_private), tag_color="\033[36m")
+        return PublishResult(
+            recipe.slug, scheme.name, repo_id, url, dry_run=True, files=len(files), bytes=total_bytes
+        )
+
     if not resolved:
         raise HyQuantError(
             "no Hugging Face token found. Create a write token at "
@@ -162,10 +191,32 @@ def publish(
         identity = api.whoami()
     except HfHubHTTPError as exc:
         raise HyQuantError(f"the Hugging Face token was rejected: {exc}") from exc
+    reporter.step("auth", identity.get("name", "unknown"), f"token {redact(resolved)}", "\033[36m")
 
-    progress(f"auth  {identity.get('name', 'unknown')} (token {redact(resolved)})")
-    progress(f"push  {output_dir.name} -> {repo_id} ({len(files)} files, {_human(total_bytes)})")
+    remote = _remote_sizes(api, repo_id, revision)
+    if remote is not None and remote == local and not force:
+        reporter.line()
+        reporter.done(
+            f"{repo_id} already matches {output_dir.name} - nothing to upload",
+            [("keep", f"hy-quant upload {recipe.slug} -s {scheme.name} --force  (re-upload anyway)")],
+        )
+        return PublishResult(
+            recipe.slug,
+            scheme.name,
+            repo_id,
+            url,
+            unchanged=True,
+            files=len(files),
+            bytes=total_bytes,
+        )
 
+    if remote is None:
+        reporter.step("repo", "does not exist yet, creating it", tag_color="\033[33m")
+    else:
+        changed = sorted(set(local) - set(remote)) or sorted(set(remote) - set(local)) or ["contents differ"]
+        reporter.step("diff", f"{len(changed)} path(s) changed", ", ".join(changed[:3]), "\033[33m")
+
+    reporter.step("push", f"{len(files)} files · {format_bytes(total_bytes)}", "", "\033[35m")
     try:
         api.create_repo(repo_id, repo_type="model", private=is_private, exist_ok=True, token=resolved)
         commit = api.upload_folder(
@@ -182,10 +233,18 @@ def publish(
         raise HyQuantError(f"upload to {repo_id} failed: {exc}") from exc
 
     commit_url = getattr(commit, "commit_url", None)
-    progress(f"done  {url}")
-    if commit_url:
-        progress(f"      commit {commit_url}")
+    extra = [("commit", commit_url or "(no new commit)")]
     if is_private:
-        progress("      note   the repository is private; flip it in the Hub settings to publish")
+        extra.append(("note", "repository is private; flip it in the Hub settings to publish"))
+    reporter.line()
+    reporter.done(f"{repo_id} · {format_bytes(total_bytes)} · {len(files)} files", extra)
 
-    return PublishResult(recipe.slug, scheme.name, repo_id, url, files=len(files), bytes=total_bytes)
+    return PublishResult(
+        recipe.slug,
+        scheme.name,
+        repo_id,
+        url,
+        files=len(files),
+        bytes=total_bytes,
+        commit_url=commit_url,
+    )

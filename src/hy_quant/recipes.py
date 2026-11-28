@@ -1,25 +1,37 @@
-"""Recipe files: the "what" axis of the conversion matrix.
+"""Recipes: the "what" axis of the conversion matrix.
 
-A recipe declares one base model (``recipes/<slug>.toml``) and which schemes it
-supports. Everything a conversion needs — model id, loader quirks, calibration
-data, ignore patterns, model-card metadata — lives there, so supporting a new
-model means dropping in one TOML file plus one card template.
+Each catalog entry is one directory holding everything about one base model::
+
+    catalog/hy-mt3-7b/
+        recipe.toml      model id, loader quirks, calibration, ignore list, Hub repos
+        w4a16.md         model card template for the w4a16 output
+        nvfp4.md         model card template for the nvfp4 output
+
+Keeping the recipe and its cards together means supporting a new model is one
+directory, and it is impossible to have a recipe whose cards live somewhere else
+or a card with no recipe. Everything a conversion needs lives here, so the
+pipeline itself stays model-agnostic.
 """
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .errors import HyQuantError
-from .paths import cards_dir, recipes_dir
+from .paths import catalog_dir, project_root
 from .schemes import SCHEMES, Scheme, resolve_scheme
 
 _DTYPES = ("bfloat16", "float16", "float32")
 _DEVICE_MAPS = ("none", "cuda", "cpu", "auto", "auto_offload")
 _PIPELINES = ("independent", "sequential", "basic", "datafree")
+_ACTORDER = ("static", "group", "weight", "dynamic", "none")
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+RECIPE_FILENAME = "recipe.toml"
 
 
 # --------------------------------------------------------------------------- #
@@ -40,8 +52,9 @@ class ModelSpec:
     """Load inside ``llmcompressor.utils.load_context()``.
 
     Required for models whose experts are stored as fused 3-D parameters (e.g.
-    ``hy_v3`` MoE): the hook linearizes them into plain ``nn.Linear`` modules,
-    without which a ``targets="Linear"`` recipe silently skips every expert.
+    transformers' ``hy_v3`` MoE): the hook linearizes them into plain ``nn.Linear``
+    modules, without which a ``targets="Linear"`` recipe silently skips every
+    expert.
     """
 
     device_map: str = "none"
@@ -50,10 +63,35 @@ class ModelSpec:
 
 @dataclass(frozen=True)
 class CalibrationSpec:
-    dataset: str
+    dataset: str | None = None
+    """Hub dataset id, or ``None`` when a local ``path`` is used instead."""
+
+    path: str | None = None
+    """Local JSON/JSONL/CSV/Parquet/plain-text calibration file (relative to the project root)."""
+
     split: str = "train_sft"
+    text_column: str = "text"
+    """Column fed to the tokenizer; a ``messages`` column is chat-template formatted instead."""
+
     num_samples: int = 256
     max_seq_length: int = 2048
+
+    @property
+    def source(self) -> str:
+        if self.path:
+            return self.path
+        return f"{self.dataset} [{self.split}]"
+
+
+@dataclass(frozen=True)
+class GptqSpec:
+    """GPTQ knobs. Defaults match llm-compressor; overrides go in ``[quant.gptq]``."""
+
+    block_size: int = 128
+    dampening_frac: float = 0.01
+    actorder: str = "static"
+    """``static`` (default), ``group`` (usually the best accuracy/speed trade-off),
+    ``weight`` or ``none``."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +100,7 @@ class QuantSpec:
     pipeline: str | None = None
     moe_calibrate_all_experts: bool = False
     min_tokens_per_module: float | None = None
+    gptq: GptqSpec = field(default_factory=GptqSpec)
 
 
 @dataclass(frozen=True)
@@ -71,18 +110,22 @@ class CardSpec:
     author: str = "afanasjev"
     tags: tuple[str, ...] = ()
     private: bool = False
-    """Create the Hub repository as private (default: public, like the existing cards)."""
+    """Create the Hub repository as private (default: public)."""
 
 
 @dataclass(frozen=True)
 class Recipe:
     slug: str
-    path: Path
+    entry_dir: Path
     model: ModelSpec
     calibration: CalibrationSpec
     quant: QuantSpec
     schemes: tuple[Scheme, ...]
     cards: dict[str, CardSpec] = field(default_factory=dict)
+
+    @property
+    def path(self) -> Path:
+        return self.entry_dir / RECIPE_FILENAME
 
     def card_for(self, scheme: Scheme | str) -> CardSpec | None:
         name = scheme if isinstance(scheme, str) else scheme.name
@@ -125,6 +168,13 @@ def _bool(table: dict[str, Any], key: str, where: str, default: bool) -> bool:
     return value
 
 
+def _int(table: dict[str, Any], key: str, where: str, default: int) -> int:
+    value = table.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise HyQuantError(f"{where}: {key!r} must be a positive integer")
+    return value
+
+
 def _choice(table: dict[str, Any], key: str, where: str, default: str, choices: tuple[str, ...]) -> str:
     value = table.get(key, default)
     if value not in choices:
@@ -142,9 +192,14 @@ def _str_list(table: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
-def load_recipe(path: Path) -> Recipe:
-    """Parse and validate a single recipe file."""
-    path = Path(path)
+def load_recipe(entry_dir: Path) -> Recipe:
+    """Parse and validate one catalog entry (``<slug>/recipe.toml``)."""
+    entry_dir = Path(entry_dir).resolve()
+    if entry_dir.name != entry_dir.name.lower() or not _SLUG.match(entry_dir.name):
+        raise HyQuantError(
+            f"{entry_dir.name}: catalog directory names must be lowercase slugs matching {_SLUG.pattern}"
+        )
+    path = entry_dir / RECIPE_FILENAME
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -152,8 +207,8 @@ def load_recipe(path: Path) -> Recipe:
     except tomllib.TOMLDecodeError as exc:
         raise HyQuantError(f"{path}: invalid TOML: {exc}") from None
 
-    where = path.name
-    _check_keys(raw, {"slug", "schemes", "model", "calibration", "quant", "cards"}, where)
+    where = f"{entry_dir.name}/{RECIPE_FILENAME}"
+    _check_keys(raw, {"schemes", "model", "calibration", "quant", "cards"}, where)
 
     model_raw = _table(raw, "model", where)
     _check_keys(
@@ -190,28 +245,50 @@ def load_recipe(path: Path) -> Recipe:
     )
 
     calibration_raw = _table(raw, "calibration", where)
-    _check_keys(calibration_raw, {"dataset", "split", "num_samples", "max_seq_length"}, f"{where} [calibration]")
-    calibration = CalibrationSpec(
-        dataset=_required_str(calibration_raw, "dataset", f"{where} [calibration]"),
-        split=calibration_raw.get("split", "train_sft"),
-        num_samples=int(calibration_raw.get("num_samples", 256)),
-        max_seq_length=int(calibration_raw.get("max_seq_length", 2048)),
+    _check_keys(
+        calibration_raw,
+        {"dataset", "path", "split", "text_column", "num_samples", "max_seq_length"},
+        f"{where} [calibration]",
     )
+    if ("dataset" in calibration_raw) == ("path" in calibration_raw):
+        raise HyQuantError(f"{where} [calibration]: set exactly one of 'dataset' or 'path'")
+    calibration = CalibrationSpec(
+        dataset=calibration_raw.get("dataset"),
+        path=calibration_raw.get("path"),
+        split=calibration_raw.get("split", "train_sft"),
+        text_column=calibration_raw.get("text_column", "text"),
+        num_samples=_int(calibration_raw, "num_samples", f"{where} [calibration]", 256),
+        max_seq_length=_int(calibration_raw, "max_seq_length", f"{where} [calibration]", 2048),
+    )
+    if calibration.path:
+        resolved = (project_root() / calibration.path).resolve()
+        if not resolved.is_file():
+            raise HyQuantError(f"{where} [calibration]: path {calibration.path!r} does not exist ({resolved})")
 
     quant_raw = _table(raw, "quant", where)
     _check_keys(
         quant_raw,
-        {"ignore", "pipeline", "moe_calibrate_all_experts", "min_tokens_per_module"},
+        {"ignore", "pipeline", "moe_calibrate_all_experts", "min_tokens_per_module", "gptq"},
         f"{where} [quant]",
     )
     pipeline = quant_raw.get("pipeline")
     if pipeline is not None and pipeline not in _PIPELINES:
         raise HyQuantError(f"{where} [quant]: 'pipeline' must be one of {list(_PIPELINES)}")
+
+    gptq_raw = _table(quant_raw, "gptq", f"{where} [quant]")
+    _check_keys(gptq_raw, {"block_size", "dampening_frac", "actorder"}, f"{where} [quant.gptq]")
+    gptq = GptqSpec(
+        block_size=_int(gptq_raw, "block_size", f"{where} [quant.gptq]", 128),
+        dampening_frac=float(gptq_raw.get("dampening_frac", 0.01)),
+        actorder=_choice(gptq_raw, "actorder", f"{where} [quant.gptq]", "static", _ACTORDER),
+    )
+
     quant = QuantSpec(
         ignore=_str_list(quant_raw, "ignore", f"{where} [quant]"),
         pipeline=pipeline,
         moe_calibrate_all_experts=_bool(quant_raw, "moe_calibrate_all_experts", f"{where} [quant]", False),
         min_tokens_per_module=quant_raw.get("min_tokens_per_module"),
+        gptq=gptq,
     )
 
     scheme_names = _str_list(raw, "schemes", where)
@@ -231,18 +308,21 @@ def load_recipe(path: Path) -> Recipe:
         if not isinstance(card_raw, dict):
             raise HyQuantError(f"{card_where} must be a table")
         _check_keys(card_raw, {"repo", "template", "author", "tags", "private"}, card_where)
-        slug = raw.get("slug") or path.stem
+        template = card_raw.get("template", f"{scheme.name}.md")
+        template_path = (entry_dir / template).resolve()
+        if entry_dir not in template_path.parents:
+            raise HyQuantError(f"{card_where}: 'template' must stay inside {entry_dir}")
         cards[scheme.name] = CardSpec(
             repo=_required_str(card_raw, "repo", card_where),
-            template=card_raw.get("template", f"{slug}-{scheme.name}.md"),
+            template=template,
             author=card_raw.get("author", "afanasjev"),
             tags=_str_list(card_raw, "tags", card_where),
             private=_bool(card_raw, "private", card_where, False),
         )
 
     return Recipe(
-        slug=raw.get("slug") or path.stem,
-        path=path,
+        slug=entry_dir.name,
+        entry_dir=entry_dir,
         model=model,
         calibration=calibration,
         quant=quant,
@@ -252,37 +332,42 @@ def load_recipe(path: Path) -> Recipe:
 
 
 def load_recipes(directory: Path | None = None) -> list[Recipe]:
-    """Load every recipe in ``directory`` (defaults to ``recipes/``), sorted by slug."""
-    directory = Path(directory) if directory is not None else recipes_dir()
+    """Load every catalog entry, sorted by slug."""
+    directory = Path(directory) if directory is not None else catalog_dir()
     if not directory.is_dir():
-        raise HyQuantError(f"recipes directory not found: {directory}")
-    recipes = [load_recipe(path) for path in sorted(directory.glob("*.toml"))]
-    if not recipes:
-        raise HyQuantError(f"no *.toml recipes in {directory}")
-    return recipes
+        raise HyQuantError(f"catalog directory not found: {directory}")
+    entries = sorted(path.parent for path in directory.glob(f"*/{RECIPE_FILENAME}"))
+    if not entries:
+        raise HyQuantError(f"no <slug>/{RECIPE_FILENAME} entries in {directory}")
+    return [load_recipe(entry) for entry in entries]
 
 
 def find_recipe(slug: str, directory: Path | None = None) -> Recipe:
-    """Look a recipe up by slug (or by a recipe file path)."""
+    """Look a model up by slug, by catalog directory, or by a recipe.toml path."""
     candidate = Path(slug)
-    if candidate.suffix == ".toml" and candidate.is_file():
+    if candidate.is_file() and candidate.name == RECIPE_FILENAME:
+        return load_recipe(candidate.parent)
+    if candidate.is_dir() and (candidate / RECIPE_FILENAME).is_file():
         return load_recipe(candidate)
+
     recipes = load_recipes(directory)
     for recipe in recipes:
         if recipe.slug == slug:
             return recipe
     known = ", ".join(recipe.slug for recipe in recipes)
-    raise HyQuantError(f"unknown recipe {slug!r}; available: {known}")
+    raise HyQuantError(f"unknown model {slug!r}; available: {known}")
 
 
 def describe_schemes() -> str:
     return ", ".join(scheme.name for scheme in SCHEMES)
 
 
-def card_template_path(recipe: Recipe, scheme: Scheme, directory: Path | None = None) -> Path:
-    """Resolve a card template, falling back to ``<slug>-<scheme>.md``."""
+def card_template_path(recipe: Recipe, scheme: Scheme) -> Path:
+    """Resolve this entry's card template for ``scheme``."""
     card = recipe.card_for(scheme)
     if card is None:
-        raise HyQuantError(f"{recipe.path.name}: no [cards.{scheme.name}] section, so no model card to render")
-    base = Path(directory) if directory is not None else cards_dir()
-    return base / card.template
+        raise HyQuantError(
+            f"{recipe.slug}: no [cards.{scheme.name}] section, so there is no model card to render. "
+            f"Add it plus a {scheme.name}.md template to {recipe.entry_dir}"
+        )
+    return recipe.entry_dir / card.template
