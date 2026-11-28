@@ -21,7 +21,7 @@ from pathlib import Path
 from . import cards
 from .env import redact
 from .errors import HyQuantError
-from .quantize import inventory, looks_converted
+from .quantize import calibration_is_current, looks_converted
 from .recipes import Recipe
 from .report import Reporter, format_bytes
 from .schemes import Scheme
@@ -127,7 +127,9 @@ def _remote_entries(api, repo_id: str, revision: str | None) -> dict[str, tuple[
     from huggingface_hub.errors import RepositoryNotFoundError
 
     try:
-        items = api.list_repo_tree(repo_id, repo_type="model", recursive=True, expand=True, revision=revision)
+        # list_repo_tree is a generator: the 404 for a repository that does not exist yet is raised
+        # by the first page fetch, so the listing has to be consumed inside the try.
+        items = list(api.list_repo_tree(repo_id, repo_type="model", recursive=True, expand=True, revision=revision))
     except RepositoryNotFoundError:
         return None
     entries: dict[str, tuple[int, str | None]] = {}
@@ -171,13 +173,24 @@ def publish(
     is_private = private if private is not None else bool(card and card.private)
     url = f"https://huggingface.co/{repo_id}"
 
+    if create_pr and revision not in (None, "main"):
+        # huggingface_hub refuses this combination only at push time, after the hashing and create_repo.
+        raise HyQuantError("--create-pr always targets the default branch; drop --revision")
     if not output_dir.is_dir():
         raise HyQuantError(f"{output_dir} does not exist; run `hy-quant convert {recipe.slug} -s {scheme.name}` first")
     if not looks_converted(output_dir):
         raise HyQuantError(f"{output_dir} has no model.safetensors; it is not a finished conversion")
 
     readme = output_dir / "README.md"
-    if not readme.is_file() and card is not None:
+    if not readme.is_file() and card is not None and not dry_run:
+        # The card is rendered from the recipe, so it is only truthful for weights
+        # that were calibrated the way the recipe says now.
+        if not calibration_is_current(recipe, output_dir):
+            raise HyQuantError(
+                f"{output_dir.name} has no README.md and its weights do not match the current calibration "
+                f"recipe, so a card cannot be rendered for it; run `hy-quant convert {recipe.slug} "
+                f"-s {scheme.name} --force` first"
+            )
         cards.write_card(recipe, scheme, readme, models_root=models_root)
 
     files = uploadable_files(output_dir)
@@ -213,7 +226,7 @@ def publish(
         )
 
     from huggingface_hub import HfApi
-    from huggingface_hub.errors import HfHubHTTPError
+    from huggingface_hub.errors import HfHubHTTPError, RevisionNotFoundError
 
     api = HfApi(token=resolved)
     try:
@@ -222,7 +235,14 @@ def publish(
         raise HyQuantError(f"the Hugging Face token was rejected: {exc}") from exc
     reporter.step("auth", identity.get("name", "unknown"), f"token {redact(resolved)}", "\033[36m")
 
-    remote = _remote_entries(api, repo_id, revision)
+    try:
+        remote = _remote_entries(api, repo_id, revision)
+    except RevisionNotFoundError as exc:
+        raise HyQuantError(
+            f"{repo_id} has no branch {revision!r}; create it on the Hub first, or drop --revision to push to main"
+        ) from exc
+    except HfHubHTTPError as exc:
+        raise HyQuantError(f"could not list {repo_id} on the Hub: {exc}") from exc
 
     def differs(path: str) -> bool:
         remote_size, remote_hash = remote[path]  # caller checked the path exists
