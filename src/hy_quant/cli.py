@@ -46,6 +46,13 @@ from .env (see .env.example).
 # --------------------------------------------------------------------------- #
 # Parser
 # --------------------------------------------------------------------------- #
+def _color_flag() -> argparse.ArgumentParser:
+    """`--no-color` after the command, for commands that do not take the common options."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--no-color", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    return parser
+
+
 def _common(model_arg: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument(model_arg, nargs="*", metavar="MODEL", help="catalog slug(s) or paths to a recipe.toml")
@@ -84,10 +91,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    list_parser = subparsers.add_parser("list", help="show the catalog, its schemes and conversion status")
+    list_parser = subparsers.add_parser(
+        "list", parents=[_color_flag()], help="show the catalog, its schemes and conversion status"
+    )
     list_parser.set_defaults(handler=cmd_list)
 
-    schemes_parser = subparsers.add_parser("schemes", help="show quantization schemes and hardware requirements")
+    schemes_parser = subparsers.add_parser(
+        "schemes", parents=[_color_flag()], help="show quantization schemes and hardware requirements"
+    )
     schemes_parser.set_defaults(handler=cmd_schemes)
 
     convert_parser = subparsers.add_parser(
@@ -149,6 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     calibration_parser = subparsers.add_parser(
         "calibration",
+        parents=[_color_flag()],
         help="build and describe a model's calibration set (tokenizer only, no GPU)",
         description=(
             "Build the exact calibration set a conversion would use and describe it: rows, tokens, "
@@ -159,9 +171,6 @@ def build_parser() -> argparse.ArgumentParser:
     calibration_parser.add_argument("model", metavar="MODEL", help="catalog slug or path to a recipe.toml")
     calibration_parser.add_argument(
         "--show", type=int, default=3, metavar="N", help="rendered rows to print (default: 3)"
-    )
-    calibration_parser.add_argument(
-        "--no-color", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS
     )
     calibration_parser.set_defaults(handler=cmd_calibration)
 
