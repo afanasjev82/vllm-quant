@@ -49,6 +49,12 @@ def _common(model_arg: str) -> argparse.ArgumentParser:
     parser.add_argument(model_arg, nargs="*", metavar="MODEL", help="catalog slug(s) or paths to a recipe.toml")
     parser.add_argument("--all", action="store_true", help="every model in the catalog")
     parser.add_argument("-s", "--scheme", nargs="+", metavar="SCHEME", help="scheme(s); default: all in the recipe")
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="disable ANSI colours (also accepted before the command)",
+    )
     return parser
 
 
