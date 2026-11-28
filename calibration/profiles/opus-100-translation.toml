@@ -5,28 +5,47 @@
 # token, script and language pair unrepresented -- which is exactly what NVFP4's
 # static activation scales and GPTQ's per-layer Hessian need to see.
 #
-# Why opus-100: real parallel sentences, one config per language pair, small enough
-# to stream a few hundred rows per direction.
+# Why opus-100: real parallel sentences, one config per language pair, and the
+# reference translation comes with every row.
 #
-# Token budget: these are single sentences, ~33 tokens each once formatted. The
-# previous English-chat setup used 256 x ~1116 = ~286k tokens; 8192 x ~33 = ~270k,
-# so the budget is preserved. `concatenate_data` packs those short rows into
-# max_seq_length blocks, so the calibration does ~130 forward passes instead of
-# 8192 -- the packing is what makes a sample count this high affordable.
+# What a row is: a complete exchange in the model's own chat format -- the
+# translation instruction, then the reference translation as the assistant turn,
+# then the end-of-sequence token (`include_reference = true`). At serving time
+# nearly every decode step happens in that assistant turn; rows that stop at the
+# prompt leave it uncalibrated.
+#
+# How rows are chosen (src/hy_quant/calibration.py): sampled with a fixed seed
+# across the whole split (the head of several configs is one-line dialogue); within
+# a language pair each sentence is used once and in one direction only. Rows that are not a translation
+# request are skipped: a blank side, a "translation" identical to its source, a
+# repeated sentence, a scraped page dump over 1000 characters. `revision` pins the
+# dataset commit, so the set cannot change under a later edit of the Hub dataset.
+#
+# Token budget: 6144 rows = 256 per direction. Measured: 394,564 tokens for the 7B
+# tokenizer (64 per row) and 444,533 for the 30B-A3B tokenizer (72 per row). The
+# fixed instruction and template take 37% of that for the 7B and 51% for the
+# 30B-A3B (longer template); the rest is split evenly between source text and
+# translation, ~12 tokens median per side. `concatenate_data` packs whole rows
+# into max_seq_length blocks (198 and 223 sequences), so calibration is ~200
+# forward passes instead of 6144. Check any change with `hy-quant calibration <slug>`,
+# which also prints a sha256 of the rendered rows.
 #
 # Coverage: 12 configs = 24 directions, spanning Germanic/Romance/Slavic/Turkic
-# languages, CJK, Arabic and Hebrew (RTL), Devanagari, Thai (no word spacing) and
-# Vietnamese (heavy diacritics). Swap in low-resource pairs (en-km, en-my, en-si,
-# en-ne, en-ml, en-ka, en-hy, en-zu ...) if a specific deployment needs them.
+# languages, CJK, Arabic (RTL), Devanagari, Thai (no word spacing) and Vietnamese
+# (heavy diacritics). Every pair includes English. Swap in low-resource pairs
+# (en-km, en-my, en-si, en-ne, en-ml, en-ka, en-hy, en-zu ...) if a specific
+# deployment needs them.
 
 dataset = "Helsinki-NLP/opus-100"
+revision = "805090dc28bf78897da9641cdf08b61287580df9"
 split = "train"
-num_samples = 8192
+num_samples = 6144
 max_seq_length = 2048
 concatenate_data = true
+include_reference = true
 
 # The instruction the models are prompted with at inference time (see the model
-# cards). Both placeholders are required; the source text is appended after it.
+# cards). Both placeholders are required.
 prompt = """Translate the following text into {target_lang}. Note that you should only output the translated result without any additional explanation:
 
 {source_text}"""

@@ -20,7 +20,7 @@ low_cpu_mem_usage = true
 dtype = "bfloat16"
 
 [calibration]
-# Multilingual translation prompts in the model's own instruction format.
+# Multilingual translation exchanges (prompt + reference translation) in the model's own chat format.
 # See calibration/profiles/opus-100-translation.toml for coverage and rationale.
 profile = "opus-100-translation"
 

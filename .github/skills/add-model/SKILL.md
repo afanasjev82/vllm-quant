@@ -110,28 +110,24 @@ Use the shared profile — do not leave the default:
 profile = "opus-100-translation"
 ```
 
-It mixes 12 `Helsinki-NLP/opus-100` pairs (24 directions) as short translation
-prompts in the model's own instruction format: ~8192 rows, ~302k tokens, packed
-into `max_seq_length` blocks via `concatenate_data`. **Size calibration by token
-budget, not sample count**: opus-100 rows are ~37 tokens, so a naive
-`num_samples = 256` would be an 8k-token calibration — 35x less signal than the
-286k-token English-chat setup it replaced. Always measure before choosing:
+It mixes 12 `Helsinki-NLP/opus-100` pairs (24 directions). Each row is a complete
+exchange in the model's own chat format — the translation instruction plus the
+reference translation as the assistant turn — so the generation side is
+calibrated too: 6144 rows, ~400-450k tokens, whole rows packed into
+`max_seq_length` blocks via `concatenate_data`. **Size calibration by token
+budget, not sample count**: a row is only ~65-75 tokens, so a naive
+`num_samples = 256` would be a ~17k-token calibration. Always measure before
+choosing (tokenizer only, no GPU):
 
 ```bash
-python - <<'EOF'
-from transformers import AutoTokenizer
-from hy_quant.quantize import _load_calibration
-from hy_quant.recipes import find_recipe
-r = find_recipe("<slug>"); tok = AutoTokenizer.from_pretrained(r.model.id)
-ds = _load_calibration(r, tok)
-lens = [len(tok(t, add_special_tokens=False)["input_ids"]) for t in ds["text"]]
-print(len(ds), sum(lens), sorted(lens)[len(lens)//2])
-EOF
+uv run hy-quant calibration <slug> --show 2
 ```
 
+Check that the rendered rows end with the model's end-of-sequence token and that
+the assistant turn opens the way the model's chat template opens it at inference.
 Target >= 250k tokens. Only override `num_samples` / `max_seq_length` / `split`
 when a profile is in use. For languages the profile misses (en-km, en-my, en-si,
-en-ne, en-ml, en-ka, en-hy, en-zu ...), declare `[[pairs]]` inline with the
+en-ne, en-ml, en-ka, en-hy, en-zu ...), declare `[[calibration.pairs]]` inline with the
 inference `prompt`; both are documented in the README's calibration section.
 
 ## Done means

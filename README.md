@@ -74,7 +74,7 @@ loads a different file; `--env-file /dev/null` ignores `.env`.
 ## Use
 
 ```bash
-hy-quant list                              # catalog matrix: converted or missing, with sizes
+hy-quant list                              # catalog matrix: converted, stale or missing, with sizes
 hy-quant schemes                           # schemes, aliases, GPU requirements
 hy-quant new my-model --model-id tencent/My-Model --schemes w4a16 nvfp4   # scaffold an entry
 hy-quant convert hy-mt3-7b                 # every scheme the recipe declares
@@ -84,6 +84,7 @@ hy-quant convert --all                     # convert everything still missing
 hy-quant convert hy-mt3-30b-a3b --force    # re-quantize
 hy-quant card hy-mt3-30b-a3b -s nvfp4      # render a card to stdout
 hy-quant card --all --write                # refresh README.md files without converting
+hy-quant calibration hy-mt3-7b             # describe the calibration set (tokenizer only, no GPU)
 hy-quant upload hy-mt3-30b-a3b -s nvfp4    # publish (add --dry-run first)
 ```
 
@@ -95,8 +96,9 @@ Overrides: `--num-samples`, `--max-seq-length`, `--device-map`, `--no-card`,
 | Command | Existing output | Behaviour |
 |---|---|---|
 | `convert` | weights present | **skips** the quantization (the expensive part), rewrites `README.md` from the card template |
+| `convert` | weights present but `stale` | **skips** and leaves the card alone: the weights were calibrated with a different recipe |
 | `convert --force` | weights present | re-quantizes, overwriting the output |
-| `upload` | repo already matches | **skips** — remote file list and sizes are compared first |
+| `upload` | repo already matches | **skips** — the remote file list and content hashes are compared first |
 | `upload --force` | repo already matches | uploads and commits again |
 | `upload --dry-run` | — | prints repo, file count, size, token and the equivalent `hf upload` command |
 
@@ -113,14 +115,17 @@ catalog/                     committed
     w4a16.md                 card template for the w4a16 output
     nvfp4.md                 card template for the nvfp4 output
 src/hy_quant/
-  cli.py                     list | schemes | new | convert | upload | card
-  quantize.py                load -> calibrate -> oneshot -> save -> card
+  cli.py                     list | schemes | new | convert | upload | card | calibration
+  quantize.py                calibration set -> load -> oneshot -> save -> card
+  calibration.py             profiles, [calibration] schema, row sampling/rendering/packing
   publish.py                 Hub upload with change detection
   report.py                  aligned/coloured terminal report (no rich dependency)
   schemes.py                 scheme registry (modifier, suffix, hardware needs)
   recipes.py                 catalog parsing and validation
   cards.py                   template rendering
   env.py                     dependency-free .env loader
+calibration/profiles/        shared calibration profiles (dataset, pairs, prompt, sample count)
+tests/                       GPU-free, network-free unit tests
 models/                      converted checkpoints (git-ignored)
 .env                         HF_TOKEN and friends (git-ignored)
 .github/skills/              agent skills: add-model, write-model-card
@@ -129,6 +134,12 @@ models/                      converted checkpoints (git-ignored)
 `convert --dry-run` prints the exact modifier, ignore list, calibration set,
 `oneshot` flags and destination for each planned output — the fastest way to
 review a recipe change without a GPU.
+
+The unit tests need neither a GPU nor the network and run in a few seconds:
+
+```bash
+uv run python -m unittest discover -s tests
+```
 
 ## Adding a model
 
@@ -178,8 +189,9 @@ Hy-MT3-30B-A3B) store routed experts as **fused 3-D parameters**, not
 
 `load_context = true` loads the model inside `llmcompressor.utils.load_context()`,
 which linearizes the experts into `mlp.experts.<i>.{gate,up,down}_proj` Linear
-modules that the recipe can quantize. After loading, the pipeline verifies that no
-fused MoE module is left and refuses to continue otherwise.
+modules that the recipe can quantize. After loading, a recipe that sets
+`moe_calibrate_all_experts = true` verifies that no fused MoE module is left and
+refuses to continue otherwise; without that flag nothing checks it.
 
 Fused-expert recipes also use `pipeline = "sequential"` (layer-by-layer
 onloading, so a 30B model fits on one GPU) and `moe_calibrate_all_experts = true`
@@ -241,14 +253,46 @@ The catalog therefore uses a shared **calibration profile**,
 profile = "opus-100-translation"
 ```
 
-The profile mixes 12 `Helsinki-NLP/opus-100` language pairs (24 directions) in the
-model's own instruction format, covering Germanic/Romance/Slavic/Turkic, CJK,
-Arabic and Hebrew (RTL), Devanagari, Thai (no word spacing) and Vietnamese
-(diacritics). Sizing is by **token budget**, not sample count: these are single
-sentences (~37 tokens), so 8192 rows ≈ 302k tokens — the same budget the old
-256 × ~1116-token English-chat setup had. `concatenate_data = true` packs those
-short rows into `max_seq_length` blocks, so calibration runs ~150 forward passes
-instead of 8192.
+The profile mixes 12 `Helsinki-NLP/opus-100` language pairs (24 directions),
+covering Germanic/Romance/Slavic/Turkic, CJK, Arabic (RTL), Devanagari, Thai (no
+word spacing) and Vietnamese (diacritics). Each row is a **complete exchange in
+the model's own chat format**: the translation instruction, then the reference
+translation as the assistant turn, then the end-of-sequence token. At serving time
+nearly every decode step happens in that assistant turn, so rows that stop at the
+prompt would leave it uncalibrated.
+
+Rows are sampled with a fixed seed across the whole split of a pinned dataset
+revision, and within a language pair each sentence is used once, in one direction only. Rows that are not
+a translation request are skipped: a blank side, a "translation" identical to its
+source, a repeated sentence, a scraped page dump. Sizing is by **token budget**,
+not sample count: 6144 rows (256 per direction) are ~395k tokens for the 7B
+tokenizer and ~445k for the 30B-A3B one. `concatenate_data = true`
+packs whole rows into `max_seq_length` blocks — every block starts at the start of
+a request and no row is split — so calibration runs ~200 forward passes instead
+of 6144.
+
+`hy-quant calibration <slug>` builds the exact set a conversion would use and
+prints its size, the rows per direction and a few rendered rows. It needs the
+tokenizer and the dataset only, no GPU:
+
+```
+$ hy-quant calibration hy-mt3-7b --show 1
+ source       Helsinki-NLP/opus-100 [train] · 12 pairs / 24 directions
+ rows         6144 (6144 distinct)
+ tokens       394564  (~64.2 per row)
+ sequences    198 packed, up to 2048 tokens each
+ directions   24 · 256 rows each
+ rows hold    prompt + reference translation
+ sha256       536bc0e5134c9464899f4bc54546ca6a5ab3bd168316a35dd279de2110079888
+```
+
+Every conversion writes that fingerprint and the recipe's calibration settings to
+`calibration.json` next to the weights. When the calibration settings of the
+recipe or profile change later, `hy-quant list` shows the output as `stale`, and
+neither `convert` (without `--force`) nor `card --write` nor `upload` will render
+the new description onto the old weights. A run made with `--num-samples` or
+`--max-seq-length` differs from the catalog on purpose and shows as `stale` too,
+so keep those flags for experiments, not for anything that gets published.
 
 A profile owns the data; a recipe may only override `num_samples`,
 `max_seq_length` and `split`:
@@ -256,7 +300,7 @@ A profile owns the data; a recipe may only override `num_samples`,
 ```toml
 [calibration]
 profile = "opus-100-translation"
-num_samples = 4096          # cheaper, still ~150k tokens
+num_samples = 4096          # cheaper, still ~260k tokens
 ```
 
 For anything the profile does not cover, declare pairs inline (any dataset with a
@@ -273,17 +317,20 @@ prompt = """Translate the following text into {target_lang}. Note that you shoul
 
 {source_text}"""
 
-[[pairs]]
+[[calibration.pairs]]
 config = "en-km"              # bidirectional by default
 
-[[pairs]]
+[[calibration.pairs]]
 config = "en-my"
 bidirectional = false
 ```
 
-A plain local file works too — `path` instead of `dataset` (`text_column`, or a
-`messages` column that is chat-template formatted automatically). `path`,
-`dataset` and `profile` are mutually exclusive.
+`include_reference = false` renders prompt-only rows that stop where generation
+would start; the default (`true`) is what the catalog uses.
+
+A plain local JSON/JSONL file works too — `path` instead of `dataset`
+(`text_column`, or a `messages` column that is chat-template formatted
+automatically). `path`, `dataset` and `profile` are mutually exclusive.
 
 ## Model cards
 

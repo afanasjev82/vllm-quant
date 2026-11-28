@@ -11,13 +11,15 @@ expressed in the recipe (``load_context``, ``pipeline``, ``ignore``, calibration
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import cards
+from . import calibration, cards
+from .calibration import CalibrationSet, CalibrationSpec
 from .errors import HyQuantError
 from .recipes import Recipe
 from .report import Phase, Reporter, format_bytes, format_duration, shorten
@@ -54,6 +56,37 @@ def looks_converted(directory: Path) -> bool:
     return (directory / "model.safetensors").is_file() or (directory / "model.safetensors.index.json").is_file()
 
 
+CALIBRATION_RECORD = "calibration.json"
+"""Written next to the weights: what they were calibrated with."""
+
+
+def _write_calibration_record(recipe: Recipe, data: CalibrationSet, output_dir: Path) -> None:
+    record = {
+        "recipe": recipe.calibration.signature(),
+        "rows": data.rows,
+        "tokens": data.tokens,
+        "sequences": data.sequences,
+        "sha256": data.sha256,
+    }
+    (output_dir / CALIBRATION_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def calibration_is_current(recipe: Recipe, directory: Path) -> bool:
+    """Whether the weights in ``directory`` were calibrated the way ``recipe`` says now.
+
+    The model card is rendered from the recipe, so a card is only truthful for
+    weights whose record matches. Only the [calibration] settings are compared
+    (not [quant], the scheme, or the tokenizer). Outputs without a record predate
+    it and count as not current, and so does a run made with --num-samples or
+    --max-seq-length, which differs from the catalog on purpose.
+    """
+    try:
+        record = json.loads((directory / CALIBRATION_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("recipe") == recipe.calibration.signature()
+
+
 # --------------------------------------------------------------------------- #
 # Preflight
 # --------------------------------------------------------------------------- #
@@ -82,10 +115,21 @@ def _resolve_device_map(recipe: Recipe, override: str | None) -> str | None:
     return None if value == "none" else value
 
 
-def _load_model(recipe: Recipe, device_map: str | None):
+def _load_tokenizer(recipe: Recipe):
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(recipe.model.id, trust_remote_code=recipe.model.trust_remote_code)
+
+
+def build_calibration(recipe: Recipe, tokenizer=None) -> CalibrationSet:
+    """The exact calibration set a conversion of ``recipe`` would use (tokenizer only, no weights)."""
+    return calibration.build(recipe.calibration, tokenizer or _load_tokenizer(recipe))
+
+
+def _load_model(recipe: Recipe, device_map: str | None):
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoModelForCausalLM
 
     model_kwargs: dict[str, object] = {
         "dtype": getattr(torch, recipe.model.dtype),
@@ -95,17 +139,12 @@ def _load_model(recipe: Recipe, device_map: str | None):
     if recipe.model.low_cpu_mem_usage:
         model_kwargs["low_cpu_mem_usage"] = True
 
-    tokenizer = AutoTokenizer.from_pretrained(recipe.model.id, trust_remote_code=recipe.model.trust_remote_code)
-
     if recipe.model.load_context:
         from llmcompressor.utils import load_context
 
         with load_context():
-            model = AutoModelForCausalLM.from_pretrained(recipe.model.id, **model_kwargs)
-    else:
-        model = AutoModelForCausalLM.from_pretrained(recipe.model.id, **model_kwargs)
-
-    return model, tokenizer
+            return AutoModelForCausalLM.from_pretrained(recipe.model.id, **model_kwargs)
+    return AutoModelForCausalLM.from_pretrained(recipe.model.id, **model_kwargs)
 
 
 def _assert_experts_linearized(recipe: Recipe, model) -> str:
@@ -134,109 +173,26 @@ def _assert_experts_linearized(recipe: Recipe, model) -> str:
     return f"{len(linearized)} MoE module(s) linearized" if linearized else ""
 
 
-def _format_prompt(tokenizer, prompt: str, target_lang: str, source_text: str) -> str:
-    content = prompt.format(target_lang=target_lang, source_text=source_text)
-    return tokenizer.apply_chat_template([{"role": "user", "content": content}], tokenize=False)
-
-
-def _load_pair_calibration(recipe: Recipe, tokenizer):
-    """Build the multilingual set from ``[[pairs]]`` across one dataset's configs.
-
-    Each pair reads only as many rows as it needs, and emits both directions when
-    ``bidirectional`` so one ``en-de`` config covers English->German and
-    German->English.
-    """
-    from datasets import Dataset, load_dataset
-
-    from .calibration import language_name
-
-    calibration = recipe.calibration
-    per_direction = calibration.rows_per_direction
-    rows: list[dict[str, str]] = []
-
-    for pair in calibration.pairs:
-        source_code, target_code = pair.codes
-        try:
-            subset = load_dataset(
-                str(calibration.dataset), pair.config, split=f"{calibration.split}[:{per_direction}]"
-            )
-        except Exception as exc:  # noqa: BLE001 - surfaced as one readable error
-            raise HyQuantError(
-                f"{calibration.dataset}: could not load config {pair.config!r} "
-                f"(split {calibration.split!r}): {exc}"
-            ) from None
-        if "translation" not in subset.column_names:
-            raise HyQuantError(
-                f"{calibration.dataset}/{pair.config}: expected a 'translation' column for [[pairs]], "
-                f"got {subset.column_names}"
-            )
-        for row in subset:
-            translation = row["translation"]
-            for src, tgt in pair.directions:
-                text = translation.get(src)
-                if not text:
-                    continue
-                rows.append({"text": _format_prompt(tokenizer, calibration.prompt, language_name(tgt), text)})
-
-    if not rows:
-        raise HyQuantError(
-            f"{calibration.dataset}: the configured [[pairs]] produced no samples; "
-            f"check that the configs and split exist"
-        )
-    dataset = Dataset.from_list(rows).shuffle(seed=42)
-    return dataset.select(range(min(calibration.num_samples, len(dataset))))
-
-
-def _load_calibration(recipe: Recipe, tokenizer):
-    calibration = recipe.calibration
-    if calibration.pairs:
-        return _load_pair_calibration(recipe, tokenizer)
-
-    from datasets import load_dataset
-
-    if calibration.path:
-        from .paths import project_root
-
-        source = str((project_root() / calibration.path).resolve())
-        dataset = load_dataset("json", data_files=source, split="train")
-    else:
-        split = f"{calibration.split}[:{calibration.num_samples}]"
-        dataset = load_dataset(str(calibration.dataset), split=split)
-
-    if "messages" in dataset.column_names:
-        dataset = dataset.map(
-            lambda batch: {"text": tokenizer.apply_chat_template(batch["messages"], tokenize=False)}
-        )
-    elif calibration.text_column not in dataset.column_names:
-        raise HyQuantError(
-            f"{calibration.source}: no {calibration.text_column!r} or 'messages' column "
-            f"({dataset.column_names}); set [calibration] text_column to the column holding raw text"
-        )
-    return dataset
-
-
-def _oneshot_kwargs(recipe: Recipe, scheme: Scheme, model, dataset, output_dir: Path, num_samples: int, seq_len: int):
+def _oneshot_kwargs(recipe: Recipe, scheme: Scheme, model, data: CalibrationSet, output_dir: Path):
     kwargs: dict[str, object] = {
         "model": model,
-        "dataset": dataset,
+        # Already tokenized (and packed, when the recipe asks for it) by
+        # calibration.build(); llm-compressor uses an `input_ids` dataset as is.
+        "dataset": data.dataset,
         "recipe": build_modifier(scheme, recipe.quant.ignore, recipe.quant.gptq),
-        "max_seq_length": seq_len,
+        "max_seq_length": recipe.calibration.max_seq_length,
         "output_dir": str(output_dir),
+        # A packed set holds far fewer sequences than `num_samples` rows and must be
+        # consumed whole. Omitting the argument is not an option: llm-compressor
+        # then applies its own default of 512 and silently truncates a larger set.
+        "num_calibration_samples": None if data.packed else recipe.calibration.num_samples,
     }
-    # With packing, `num_samples` counts source rows while the dataset holds far
-    # fewer sequences. Passing the row count only produces a misleading "requested
-    # N samples but the dataset has M" warning -- and *omitting* the argument is
-    # worse: llm-compressor then falls back to its own default of 512, silently
-    # truncating the packed set. None means "consume the whole dataset".
-    kwargs["num_calibration_samples"] = None if recipe.calibration.concatenate_data else num_samples
     if recipe.quant.pipeline:
         kwargs["pipeline"] = recipe.quant.pipeline
     if recipe.quant.moe_calibrate_all_experts:
         kwargs["moe_calibrate_all_experts"] = True
     if recipe.quant.min_tokens_per_module is not None:
         kwargs["min_tokens_per_module"] = recipe.quant.min_tokens_per_module
-    if recipe.calibration.concatenate_data:
-        kwargs["concatenate_data"] = True
     return kwargs
 
 
@@ -252,9 +208,17 @@ def _header(reporter: Reporter, recipe: Recipe, scheme: Scheme, *, dry_run: bool
     reporter.rule(title)
 
 
-def _plan_rows(recipe: Recipe, scheme: Scheme, models_root: Path, samples: int, seq_len: int, device_map: str | None):
+def _calibration_detail(spec: CalibrationSpec) -> str:
+    parts = [f"{spec.num_samples} rows", spec.source, f"max_seq_length {spec.max_seq_length}"]
+    if spec.pairs:
+        parts.append("prompt + reference" if spec.include_reference else "prompt only")
+    if spec.concatenate_data:
+        parts.append("packed")
+    return " · ".join(parts)
+
+
+def _plan_rows(recipe: Recipe, scheme: Scheme, models_root: Path, device_map: str | None):
     output_dir = recipe.output_dir(scheme, models_root)
-    calibration = recipe.calibration
     effective_device_map = device_map if device_map is not None else recipe.model.device_map
     model_detail = f"{recipe.model.dtype} · device_map {effective_device_map}"
     if recipe.model.load_context:
@@ -263,10 +227,9 @@ def _plan_rows(recipe: Recipe, scheme: Scheme, models_root: Path, samples: int, 
         ("model", f"{recipe.model.id}  ({model_detail})"),
         ("scheme", _scheme_detail(scheme)),
         ("ignore", ", ".join(recipe.quant.ignore) or "none"),
-        ("calibration", f"{samples} samples · {calibration.source} · max_seq_length {seq_len}"),
+        ("calibration", _calibration_detail(recipe.calibration)),
         ("oneshot", ", ".join(tuning for tuning in (
             f"pipeline={recipe.quant.pipeline or 'independent'}",
-            "concatenate_data" if recipe.calibration.concatenate_data else "",
             "moe_calibrate_all_experts" if recipe.quant.moe_calibrate_all_experts else "",
             f"min_tokens_per_module={recipe.quant.min_tokens_per_module}"
             if recipe.quant.min_tokens_per_module is not None else "",
@@ -300,14 +263,25 @@ def convert(
     reporter = reporter or Reporter()
     reporter.reset()
     started = time.monotonic()
-    samples = num_samples or recipe.calibration.num_samples
-    seq_len = max_seq_length or recipe.calibration.max_seq_length
+    for name, value in (("--num-samples", num_samples), ("--max-seq-length", max_seq_length)):
+        if value is not None and value <= 0:
+            raise HyQuantError(f"{name} must be a positive integer, got {value}")
+    # Apply the overrides to the recipe itself, so the plan, the calibration set,
+    # the oneshot arguments and the model card all describe the same run.
+    recipe = replace(
+        recipe,
+        calibration=replace(
+            recipe.calibration,
+            num_samples=recipe.calibration.num_samples if num_samples is None else num_samples,
+            max_seq_length=recipe.calibration.max_seq_length if max_seq_length is None else max_seq_length,
+        ),
+    )
     output_dir = recipe.output_dir(scheme, models_root)
 
-    if seq_len < scheme.min_seq_len:
+    if recipe.calibration.max_seq_length < scheme.min_seq_len:
         raise HyQuantError(f"scheme {scheme.name!r} needs max_seq_length >= {scheme.min_seq_len}")
 
-    rows, output_dir = _plan_rows(recipe, scheme, models_root, samples, seq_len, device_map)
+    rows, output_dir = _plan_rows(recipe, scheme, models_root, device_map)
     _header(reporter, recipe, scheme, dry_run=dry_run)
     reporter.kv(rows)
 
@@ -317,12 +291,20 @@ def convert(
     card_path = cards.card_destination(recipe, scheme, models_root) if write_card else None
 
     if looks_converted(output_dir) and not force:
-        refreshed = cards.write_card(recipe, scheme, card_path, models_root=models_root) if card_path else None
+        redo = ("redo", f"hy-quant convert {recipe.slug} -s {scheme.name} --force")
         reporter.line()
+        if not calibration_is_current(recipe, output_dir):
+            # The card describes the recipe; refreshing it here would put today's
+            # calibration on weights that were calibrated with something else.
+            reporter.done(
+                f"{output_dir.name} was converted with a different calibration - weights and card left as they are",
+                [redo],
+            )
+            return ConversionResult(recipe.slug, scheme.name, output_dir, skipped=True)
+        refreshed = cards.write_card(recipe, scheme, card_path, models_root=models_root) if card_path else None
         reporter.done(
             f"{output_dir.name} already converted - nothing to do",
-            [("card", f"{shorten(refreshed)} (refreshed)" if refreshed else "not written"),
-             ("redo", f"hy-quant convert {recipe.slug} -s {scheme.name} --force")],
+            [("card", f"{shorten(refreshed)} (refreshed)" if refreshed else "not written"), redo],
         )
         return ConversionResult(recipe.slug, scheme.name, output_dir, skipped=True, card=refreshed)
 
@@ -332,22 +314,24 @@ def convert(
     output_dir.mkdir(parents=True, exist_ok=True)
     reporter.line()
 
+    # Data first: it needs only the tokenizer, so a bad profile fails in seconds
+    # instead of after a 30B model load.
+    reporter.step("data", recipe.calibration.source, f"{recipe.calibration.num_samples} rows", "\033[36m")
+    with reporter.phase("data") as slot:
+        tokenizer = _load_tokenizer(recipe)
+        data = build_calibration(recipe, tokenizer)
+        slot["detail"] = f"{data.rows} rows · {data.tokens} tokens · {data.sequences} sequences"
+
     effective_device_map = _resolve_device_map(recipe, device_map)
     reporter.step("load", recipe.model.id, f"dtype {recipe.model.dtype} · device_map {effective_device_map}", "\033[36m")
     with reporter.phase("load") as slot:
-        model, tokenizer = _load_model(recipe, effective_device_map)
+        model = _load_model(recipe, effective_device_map)
         moe_note = _assert_experts_linearized(recipe, model)
         if moe_note:
             slot["detail"] = moe_note
 
-    reporter.step("data", recipe.calibration.source, f"{samples} samples", "\033[36m")
-    with reporter.phase("data") as slot:
-        dataset = _load_calibration(recipe, tokenizer)
-        slot["detail"] = f"{len(dataset)} rows"
-
     from llmcompressor import oneshot
     from llmcompressor.logger import LoggerConfig, configure_logger
-
 
     # llm-compressor logs one METRIC line per module, which drowns the report.
     # Keep the console quiet and send the details to a log file next to the output
@@ -361,15 +345,23 @@ def convert(
         )
     )
 
+    # From here on the directory is being overwritten: drop the record first, so an
+    # interrupted run can only ever look stale, never current. The card goes with it:
+    # it describes the weights being replaced, and `upload` publishes an existing
+    # README.md as it is (it renders one only when none is there).
+    (output_dir / CALIBRATION_RECORD).unlink(missing_ok=True)
+    (output_dir / "README.md").unlink(missing_ok=True)
+
     reporter.step("quant", _scheme_detail(scheme), "this is the slow part", "\033[35m")
     with reporter.phase("quant") as slot:
-        oneshot(**_oneshot_kwargs(recipe, scheme, model, dataset, output_dir, samples, seq_len))
+        oneshot(**_oneshot_kwargs(recipe, scheme, model, data, output_dir))
         quantised = sum(1 for _ in output_dir.glob("*.safetensors"))
         slot["detail"] = f"{quantised} shard(s) written"
 
     reporter.step("save", "tokenizer + model card", "", "\033[36m")
     with reporter.phase("save") as slot:
         tokenizer.save_pretrained(output_dir)
+        _write_calibration_record(recipe, data, output_dir)
         if card_path is not None:
             cards.write_card(recipe, scheme, card_path, models_root=models_root)
             slot["detail"] = "README.md from " + (recipe.card_for(scheme).template if recipe.card_for(scheme) else "")

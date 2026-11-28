@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .calibration import PairSpec, Profile, load_profile, rows_per_direction
+from .calibration import CalibrationSpec, Profile, check_prompt, load_profile, parse_pairs
 from .errors import HyQuantError
 from .paths import calibration_profiles_dir, catalog_dir, project_root
 from .schemes import SCHEMES, Scheme, resolve_scheme
@@ -60,48 +60,6 @@ class ModelSpec:
 
     device_map: str = "none"
     low_cpu_mem_usage: bool = False
-
-
-@dataclass(frozen=True)
-class CalibrationSpec:
-    dataset: str | None = None
-    """Hub dataset id, or ``None`` when a local ``path`` is used instead."""
-
-    path: str | None = None
-    """Local JSON/JSONL/CSV/Parquet/plain-text calibration file (relative to the project root)."""
-
-    split: str = "train_sft"
-    text_column: str = "text"
-    """Column fed to the tokenizer; a ``messages`` column is chat-template formatted instead."""
-
-    num_samples: int = 256
-    max_seq_length: int = 2048
-
-    concatenate_data: bool = False
-    """Pack short samples into ``max_seq_length`` blocks before calibration."""
-
-    prompt: str | None = None
-    """Instruction template with ``{source_text}`` and ``{target_lang}``, applied per pair."""
-
-    pairs: tuple[PairSpec, ...] = ()
-    """Translation pairs to mix; empty for a plain text/messages dataset."""
-
-    profile: str | None = None
-    """Name of the ``calibration/profiles/<name>.toml`` this spec came from."""
-
-    @property
-    def source(self) -> str:
-        if self.path:
-            return self.path
-        if self.pairs:
-            directions = sum(len(pair.directions) for pair in self.pairs)
-            return f"{self.dataset} [{self.split}] · {len(self.pairs)} pairs / {directions} directions"
-        return f"{self.dataset} [{self.split}]"
-
-    @property
-    def rows_per_direction(self) -> int:
-        directions = sum(len(pair.directions) for pair in self.pairs) or 1
-        return max(1, -(-self.num_samples // directions))
 
 
 @dataclass(frozen=True)
@@ -216,15 +174,29 @@ def _str_list(table: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
 _CALIBRATION_KEYS = {
     "profile",
     "dataset",
+    "revision",
     "path",
     "split",
     "text_column",
     "num_samples",
     "max_seq_length",
     "concatenate_data",
+    "include_reference",
     "prompt",
     "pairs",
 }
+
+# A profile owns the data; a recipe that sets one of these would silently contradict it.
+_PROFILE_OWNED_KEYS = (
+    "dataset",
+    "revision",
+    "path",
+    "prompt",
+    "pairs",
+    "include_reference",
+    "concatenate_data",
+    "text_column",
+)
 
 
 def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
@@ -239,31 +211,14 @@ def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
         if not isinstance(profile_name, str):
             raise HyQuantError(f"{at}: 'profile' must be a string")
         profile = load_profile(profile_name, calibration_profiles_dir())
-        # A profile owns the data; these keys would silently contradict it.
-        for key in ("dataset", "path", "prompt", "pairs"):
+        for key in _PROFILE_OWNED_KEYS:
             if key in calibration_raw:
                 raise HyQuantError(
                     f"{at}: {key!r} cannot be combined with profile {profile_name!r} "
                     f"(the profile defines it); override only num_samples/max_seq_length/split"
                 )
 
-    pairs: tuple[PairSpec, ...] = ()
-    pairs_raw = calibration_raw.get("pairs") or []
-    if not isinstance(pairs_raw, list):
-        raise HyQuantError(f"{at}: [[pairs]] must be an array of tables")
-    for index, pair_raw in enumerate(pairs_raw):
-        if not isinstance(pair_raw, dict):
-            raise HyQuantError(f"{at}: [[pairs]] entry {index} must be a table")
-        unknown_pair = set(pair_raw) - {"config", "bidirectional"}
-        if unknown_pair:
-            raise HyQuantError(f"{at}: [[pairs]] entry {index} has unknown key(s) {sorted(unknown_pair)}")
-        config = pair_raw.get("config")
-        if not isinstance(config, str) or "-" not in config:
-            raise HyQuantError(f"{at}: [[pairs]] entry {index} needs config = 'src-tgt'")
-        pairs.append(PairSpec(config=config, bidirectional=bool(pair_raw.get("bidirectional", True))))
-    if profile is not None:
-        pairs = profile.pairs
-
+    pairs = profile.pairs if profile else parse_pairs(calibration_raw.get("pairs"), at)
     dataset = calibration_raw.get("dataset") or (profile.dataset if profile else None)
     path = calibration_raw.get("path")
     prompt = calibration_raw.get("prompt") or (profile.prompt if profile else None)
@@ -275,17 +230,25 @@ def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
 
     if pairs and not prompt:
         raise HyQuantError(f"{at}: [[pairs]] requires a 'prompt' with {{source_text}} and {{target_lang}}")
-    if prompt is not None and ("{source_text}" not in prompt or "{target_lang}" not in prompt):
-        raise HyQuantError(f"{at}: 'prompt' must contain both {{source_text}} and {{target_lang}}")
-    if prompt is not None and not pairs:
-        raise HyQuantError(f"{at}: 'prompt' only applies together with [[pairs]]")
+    if prompt is not None:
+        check_prompt(prompt, at)
+        if not pairs:
+            raise HyQuantError(f"{at}: 'prompt' only applies together with [[pairs]]")
+    if "include_reference" in calibration_raw and not pairs:
+        raise HyQuantError(f"{at}: 'include_reference' only applies together with [[pairs]]")
 
     default_samples = profile.num_samples if profile else 256
     default_seq = profile.max_seq_length if profile else 2048
     default_concat = profile.concatenate_data if profile else False
+    default_reference = profile.include_reference if profile else True
+
+    revision = calibration_raw.get("revision", profile.revision if profile else None)
+    if revision is not None and (not isinstance(revision, str) or not revision or not dataset):
+        raise HyQuantError(f"{at}: 'revision' must be a non-empty string and needs a 'dataset'")
 
     calibration = CalibrationSpec(
         dataset=dataset,
+        revision=revision,
         path=path,
         split=calibration_raw.get("split", profile.split if profile else "train_sft"),
         text_column=calibration_raw.get("text_column", "text"),
@@ -293,6 +256,7 @@ def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
         max_seq_length=_int(calibration_raw, "max_seq_length", at, default_seq),
         concatenate_data=_bool(calibration_raw, "concatenate_data", at, default_concat),
         prompt=prompt,
+        include_reference=_bool(calibration_raw, "include_reference", at, default_reference),
         pairs=pairs,
         profile=profile.name if profile else None,
     )

@@ -7,6 +7,7 @@
     hy-quant convert --all --dry-run           # preview everything
     hy-quant upload hy-mt3-30b-a3b -s nvfp4    # push a converted checkpoint to the Hub
     hy-quant card hy-mt3-30b-a3b -s nvfp4      # print a model card without converting
+    hy-quant calibration hy-mt3-7b             # describe the calibration set (no GPU)
     hy-quant new my-model --model-id org/repo  # scaffold a catalog entry
 """
 
@@ -29,7 +30,8 @@ examples:
   hy-quant convert hy-mt3-7b --scheme w4a16
   hy-quant convert hy-mt3-30b-a3b --scheme w4a16 nvfp4
   hy-quant convert --all --dry-run
-  hy-quant convert --all --force --num-samples 512
+  hy-quant convert hy-mt3-7b --force
+  hy-quant calibration hy-mt3-7b
   hy-quant upload hy-mt3-30b-a3b --scheme nvfp4 --dry-run
   hy-quant upload --all --private
   hy-quant card hy-mt3-30b-a3b --scheme nvfp4 --write
@@ -96,8 +98,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     convert_parser.add_argument("--force", action="store_true", help="re-quantize even if weights already exist")
     convert_parser.add_argument("--dry-run", action="store_true", help="print the plan without loading anything")
-    convert_parser.add_argument("--num-samples", type=int, help="override the calibration sample count")
-    convert_parser.add_argument("--max-seq-length", type=int, help="override the calibration sequence length")
+    convert_parser.add_argument(
+        "--num-samples", type=int, help="override the calibration row count (the output then shows as stale)"
+    )
+    convert_parser.add_argument(
+        "--max-seq-length", type=int, help="override the calibration sequence length (same caveat)"
+    )
     convert_parser.add_argument(
         "--device-map", choices=("none", "cuda", "cpu", "auto", "auto_offload"), help="override device_map"
     )
@@ -140,6 +146,24 @@ def build_parser() -> argparse.ArgumentParser:
     card_parser.add_argument("--write", action="store_true", help="write into the output directory")
     card_parser.add_argument("-o", "--output", type=Path, help="write to this exact path (implies --write)")
     card_parser.set_defaults(handler=cmd_card)
+
+    calibration_parser = subparsers.add_parser(
+        "calibration",
+        help="build and describe a model's calibration set (tokenizer only, no GPU)",
+        description=(
+            "Build the exact calibration set a conversion would use and describe it: rows, tokens, "
+            "sequences, rows per language direction and a few rendered rows. Loads the tokenizer and "
+            "the calibration dataset, never the model weights."
+        ),
+    )
+    calibration_parser.add_argument("model", metavar="MODEL", help="catalog slug or path to a recipe.toml")
+    calibration_parser.add_argument(
+        "--show", type=int, default=3, metavar="N", help="rendered rows to print (default: 3)"
+    )
+    calibration_parser.add_argument(
+        "--no-color", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS
+    )
+    calibration_parser.set_defaults(handler=cmd_calibration)
 
     new_parser = subparsers.add_parser(
         "new",
@@ -208,23 +232,29 @@ def cmd_list(args: argparse.Namespace) -> int:
     reporter = _reporter(args)
     models_root = _models_root(args)
     rows = []
-    converted = 0
+    converted = stale = 0
     for recipe in load_recipes(args.catalog_dir):
         for scheme in recipe.schemes:
             output = recipe.output_dir(scheme, models_root)
-            done = quantize.looks_converted(output)
-            if done:
-                converted += 1
-                files, total = quantize.inventory(output)
-                status, size = "converted", format_bytes(total)
-            else:
+            if not quantize.looks_converted(output):
                 status, size = "missing", "-"
+            else:
+                files, total = quantize.inventory(output)
+                size = format_bytes(total)
+                if quantize.calibration_is_current(recipe, output):
+                    converted += 1
+                    status = "converted"
+                else:
+                    stale += 1
+                    status = "stale"
             rows.append([recipe.slug, scheme.name, recipe.model.id, status, size])
 
     reporter.rule("catalog")
     reporter.table(["MODEL", "SCHEME", "BASE MODEL", "STATUS", "SIZE"], rows)
     reporter.line()
     reporter.line(f"  {converted}/{len(rows)} outputs converted · {models_root}")
+    if stale:
+        reporter.line(f"  {stale} stale: calibrated with a different recipe than the catalog has now; convert --force")
     return 0
 
 
@@ -240,6 +270,35 @@ def cmd_schemes(args: argparse.Namespace) -> int:
     for scheme in SCHEMES:
         reporter.line(f"  {reporter.paint(scheme.name, '\033[1m')}  ->  {scheme.suffix}")
         reporter.line(f"    {scheme.summary}")
+    return 0
+
+
+def cmd_calibration(args: argparse.Namespace) -> int:
+    reporter = _reporter(args)
+    recipe = find_recipe(args.model, args.catalog_dir)
+    spec = recipe.calibration
+    data = quantize.build_calibration(recipe)
+    packing = f" packed, up to {spec.max_seq_length} tokens each" if data.packed else ""
+
+    reporter.rule(f"calibration · {recipe.slug}")
+    rows = [
+        ("source", spec.source),
+        ("rows", f"{data.rows} ({len(set(data.texts))} distinct)"),
+        ("tokens", f"{data.tokens}  (~{data.tokens / data.rows:.1f} per row)"),
+        ("sequences", f"{data.sequences}{packing}"),
+    ]
+    if data.directions:
+        counts = sorted(set(data.directions.values()))
+        spread = str(counts[0]) if len(counts) == 1 else f"{counts[0]}-{counts[-1]}"
+        rows.append(("directions", f"{len(data.directions)} · {spread} rows each"))
+        rows.append(("rows hold", "prompt + reference translation" if spec.include_reference else "prompt only"))
+    if data.truncated:
+        rows.append(("truncated", f"{data.truncated} rows longer than max_seq_length {spec.max_seq_length}, cut short"))
+    rows.append(("sha256", data.sha256))
+    reporter.kv(rows)
+    for text in data.texts[: max(args.show, 0)]:
+        reporter.line()
+        reporter.line(f"  {text!r}")
     return 0
 
 
@@ -336,9 +395,14 @@ def cmd_card(args: argparse.Namespace) -> int:
             destination = Path(args.output)
         elif args.write:
             destination = cards.card_destination(recipe, scheme, models_root)
-            if not destination.parent.is_dir():
-                # Do not create empty output directories for models that were never converted.
+            if not quantize.looks_converted(destination.parent):
+                # Do not create output directories, or cards without weights, for models never converted.
                 print(f"skip {destination.parent.name}: not converted yet")
+                skipped += 1
+                continue
+            if not quantize.calibration_is_current(recipe, destination.parent):
+                # The card would describe a calibration these weights never had.
+                print(f"skip {destination.parent.name}: stale weights (convert --force first)")
                 skipped += 1
                 continue
         else:
@@ -349,7 +413,7 @@ def cmd_card(args: argparse.Namespace) -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(text, encoding="utf-8")
         print(f"wrote {destination}")
-    return 0 if not skipped or skipped < len(pairs) else 0
+    return 1 if skipped and skipped == len(pairs) else 0
 
 
 CARD_STUB = """---
