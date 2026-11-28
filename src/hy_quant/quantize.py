@@ -223,12 +223,12 @@ def _oneshot_kwargs(recipe: Recipe, scheme: Scheme, model, dataset, output_dir: 
         "max_seq_length": seq_len,
         "output_dir": str(output_dir),
     }
-    if not recipe.calibration.concatenate_data:
-        # With packing, `num_samples` counts source rows and the dataset holds far
-        # fewer sequences, so passing it would only trigger a misleading
-        # "requested N samples but the dataset has M" warning. Packed datasets are
-        # consumed whole.
-        kwargs["num_calibration_samples"] = num_samples
+    # With packing, `num_samples` counts source rows while the dataset holds far
+    # fewer sequences. Passing the row count only produces a misleading "requested
+    # N samples but the dataset has M" warning -- and *omitting* the argument is
+    # worse: llm-compressor then falls back to its own default of 512, silently
+    # truncating the packed set. None means "consume the whole dataset".
+    kwargs["num_calibration_samples"] = None if recipe.calibration.concatenate_data else num_samples
     if recipe.quant.pipeline:
         kwargs["pipeline"] = recipe.quant.pipeline
     if recipe.quant.moe_calibrate_all_experts:
