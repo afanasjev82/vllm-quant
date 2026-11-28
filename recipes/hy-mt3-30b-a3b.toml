@@ -1,0 +1,61 @@
+# Hy-MT3-30B-A3B — MoE (128 routed experts + 1 shared) on `hy_v3`.
+# load_context = true is mandatory: `hy_v3` stores the routed experts as fused
+# 3-D parameters, and only the load_context hook linearizes them into the
+# nn.Linear modules that `targets = "Linear"` can quantize. Without it the
+# conversion "succeeds" while leaving every expert in bfloat16.
+schemes = ["w4a16", "nvfp4"]
+
+[model]
+id = "tencent/Hy-MT3-30B-A3B"
+name = "Hy-MT3-30B-A3B"
+family = "hy-mt3"
+architecture = "hy_v3 (MoE, 128 + 1 shared experts)"
+params = "30B total"
+active_params = "~3B active per token"
+license = "apache-2.0"
+trust_remote_code = true
+load_context = true
+device_map = "none"
+low_cpu_mem_usage = true
+dtype = "bfloat16"
+
+[calibration]
+dataset = "HuggingFaceH4/ultrachat_200k"
+split = "train_sft"
+num_samples = 256
+max_seq_length = 2048
+
+[quant]
+# MoE router gates stay in original precision to preserve routing stability.
+ignore = ["lm_head", 're:.*mlp\.gate$']
+pipeline = "sequential"
+moe_calibrate_all_experts = true
+
+[cards.w4a16]
+repo = "afanasjev/Hy-MT3-30B-A3B-W4A16-Marlin"
+tags = [
+    "hy-mt3",
+    "hy_v3",
+    "moe",
+    "w4a16",
+    "gptq",
+    "marlin",
+    "compressed-tensors",
+    "vllm",
+    "translation",
+]
+
+[cards.nvfp4]
+repo = "afanasjev/Hy-MT3-30B-A3B-NVFP4"
+tags = [
+    "hy-mt3",
+    "hy_v3",
+    "moe",
+    "nvfp4",
+    "fp4",
+    "w4a4",
+    "blackwell",
+    "compressed-tensors",
+    "vllm",
+    "translation",
+]

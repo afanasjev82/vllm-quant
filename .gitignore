@@ -8,6 +8,7 @@ __pycache__/
 build/
 dist/
 .venv/
+.ruff_cache/
 
 # llm-compressor scratch space for offloaded weights during conversion
 offload_folder/

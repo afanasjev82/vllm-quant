@@ -1,0 +1,53 @@
+# Hy-MT3-7B — dense model, supported natively by transformers >= 5.6
+# (`hunyuan_v1_dense`), so no remote code and no load_context needed.
+schemes = ["w4a16", "nvfp4"]
+
+[model]
+id = "tencent/Hy-MT3-7B"
+name = "Hy-MT3-7B"
+family = "hy-mt3"
+architecture = "hunyuan_v1_dense (dense)"
+params = "7B"
+license = "apache-2.0"
+trust_remote_code = true
+load_context = false
+device_map = "cuda"
+low_cpu_mem_usage = false
+dtype = "bfloat16"
+
+[calibration]
+dataset = "HuggingFaceH4/ultrachat_200k"
+split = "train_sft"
+num_samples = 256
+max_seq_length = 2048
+
+[quant]
+ignore = ["lm_head"]
+pipeline = "independent"
+
+[cards.w4a16]
+repo = "afanasjev/Hy-MT3-7B-W4A16-Marlin"
+tags = [
+    "hy-mt3",
+    "hunyuan",
+    "w4a16",
+    "gptq",
+    "marlin",
+    "compressed-tensors",
+    "vllm",
+    "translation",
+]
+
+[cards.nvfp4]
+repo = "afanasjev/Hy-MT3-7B-NVFP4"
+tags = [
+    "hy-mt3",
+    "hunyuan",
+    "nvfp4",
+    "fp4",
+    "w4a4",
+    "blackwell",
+    "compressed-tensors",
+    "vllm",
+    "translation",
+]

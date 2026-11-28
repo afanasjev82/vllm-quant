@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hy-quant"
+version = "0.1.0"
+description = "Recipe-driven llm-compressor wrapper for quantizing Hunyuan Hy-MT translation models (W4A16 / NVFP4)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "accelerate>=1.10",
+    "datasets>=4.0",
+    "huggingface-hub>=0.30",
+    "llmcompressor>=0.15.0",
+    "safetensors>=0.5",
+    "torch>=2.9",
+    "transformers>=5.6.0",
+]
+
+[project.optional-dependencies]
+# NVFP4 and W4A16 Marlin kernels live in vLLM, not llm-compressor.
+vllm = ["vllm>=0.13"]
+
+[project.scripts]
+hy-quant = "hy_quant.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hy_quant"]
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
