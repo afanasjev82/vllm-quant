@@ -1,6 +1,11 @@
 # Converted / quantized checkpoints: large binaries, never tracked.
 models/
 
+# Secrets. .env.example is committed; the real .env never is.
+.env
+.env.*
+!.env.example
+
 # Python
 __pycache__/
 *.py[cod]

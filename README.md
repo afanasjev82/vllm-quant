@@ -24,15 +24,53 @@ uv pip install --python .venv/bin/python --no-deps -e .
 .venv/bin/hy-quant --help
 ```
 
-On a fresh machine, install the CUDA build of PyTorch **first** (the correct wheel
-index depends on the device — see `presets/` in the sibling repos), then:
+On a fresh machine `uv sync --inexact` installs everything, including a CUDA build
+of PyTorch. `pyproject.toml` points `torch` at PyTorch's own wheel index instead of
+PyPI (which serves the CPU build):
 
-```bash
-uv sync --inexact
+```toml
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu132", marker = "sys_platform == 'linux'" }]
 ```
 
-`--inexact` keeps the GPU-specific torch package that `uv` would otherwise replace
-with the plain PyPI build.
+`cu132` targets Blackwell — DGX Spark (GB10, sm_121a), RTX 50xx, B200 — and is the
+only generation that publishes aarch64 wheels alongside cu130. For Ada/Hopper
+(RTX 3090/4090, A100, H100) switch both URLs to `cu126`. Then:
+
+```bash
+uv sync --inexact     # --inexact keeps the resolved GPU wheel instead of reverting to PyPI's CPU build
+```
+
+`vllm` is intentionally **not** a dependency: it pins exact torch builds, which
+conflicts with "latest torch from the CUDA index". Verification of the produced
+checkpoints is left to the deployment repo that serves them.
+
+## Secrets
+
+`HF_TOKEN` (and the optional overrides below) come from the environment or from a
+local `.env`, which is git-ignored:
+
+```bash
+cp .env.example .env
+chmod 600 .env
+$EDITOR .env      # HF_TOKEN=hf_...
+```
+
+Real environment variables always win over `.env`, so `HF_TOKEN=hf_... hy-quant
+upload` overrides the file, and CI needs no `.env` at all. `--env-file <path>`
+loads a different file; `--env-file /dev/null` ignores `.env` entirely.
+
+| Key | Used by |
+|---|---|
+| `HF_TOKEN` | `hy-quant upload` (falls back to `HUGGING_FACE_HUB_TOKEN`, then `hf login`) |
+| `HF_NAMESPACE` | default namespace for uploads, instead of editing every recipe |
+| `HF_HOME` | Hugging Face cache for base-model downloads |
+| `HY_QUANT_RECIPES` `HY_QUANT_CARDS` `HY_QUANT_MODELS` | redirect the data directories |
 
 ## Use
 
@@ -46,6 +84,8 @@ hy-quant convert --all                     # convert everything missing (existin
 hy-quant convert hy-mt3-30b-a3b --force    # re-quantize
 hy-quant card hy-mt3-30b-a3b -s nvfp4      # render the model card to stdout
 hy-quant card --all --write                # refresh every README.md in models/ without converting
+hy-quant upload hy-mt3-30b-a3b -s nvfp4 --dry-run   # what would be pushed, where
+hy-quant upload --all                      # publish every converted output
 ```
 
 Useful overrides: `--num-samples`, `--max-seq-length`, `--device-map`,
@@ -55,18 +95,44 @@ Converted checkpoints land in `models/` (git-ignored). Each output directory get
 the weights, the tokenizer, llm-compressor's `recipe.yaml`, and a rendered
 `README.md` model card.
 
+## Publish
+
+`hy-quant upload` pushes a converted output to the Hub, creating the repository if
+it does not exist yet. The target comes from the recipe's `[cards.<scheme>] repo`:
+
+```bash
+hy-quant upload hy-mt3-30b-a3b -s nvfp4                 # -> afanasjev/Hy-MT3-30B-A3B-NVFP4
+hy-quant upload --all --namespace myfork                # -> myfork/... for every converted output
+hy-quant upload hy-mt3-7b -s nvfp4 --private            # create the repo as private
+hy-quant upload hy-mt3-7b -s nvfp4 --revision exp1      # push to a branch
+hy-quant upload hy-mt3-7b -s nvfp4 --create-pr          # open a PR instead of pushing
+```
+
+It uses `huggingface_hub` directly (no `hf` CLI needed), renders a missing
+`README.md` from the card template first, skips `models/` scratch files
+(`offload_folder/`, `*.tmp`, `.git*`), reports the commit URL, and refuses to
+upload an output that has no `model.safetensors`. The equivalent CLI command is
+printed by `--dry-run` if you prefer to run it yourself:
+
+```bash
+hf upload afanasjev/Hy-MT3-30B-A3B-NVFP4 models/Hy-MT3-30B-A3B-NVFP4 --repo-type model
+```
+
 ## Layout
 
 ```
 recipes/                     one TOML per base model (committed)
 cards/                       one Markdown template per output (committed)
 src/hy_quant/
-  cli.py                     argparse front end: list | schemes | convert | card
+  cli.py                     argparse front end: list | schemes | convert | upload | card
   quantize.py                the pipeline: load -> calibrate -> oneshot -> save -> card
+  publish.py                 Hugging Face upload: token, repo id, folder push
+  env.py                     dependency-free .env loader
   schemes.py                 scheme registry (modifier, suffix, hardware needs)
   recipes.py                 recipe schema, validation, discovery
   cards.py                   template rendering
 models/                      converted checkpoints (git-ignored)
+.env                         HF_TOKEN and friends (git-ignored)
 ```
 
 `convert --dry-run` prints the exact modifier, ignore list, calibration set,
@@ -104,8 +170,10 @@ review a recipe change without a GPU.
    ```
 
 2. Drop `cards/<slug>-<scheme>.md` — the model card, with `${...}` placeholders
-   from the table below.
-3. `hy-quant convert <slug> --dry-run`, then `hy-quant convert <slug>`.
+   from the table below. Add `private = true` to a `[cards.<scheme>]` section if
+   the Hub repository must start private.
+3. `hy-quant convert <slug> --dry-run`, then `hy-quant convert <slug>`, then
+   `hy-quant upload <slug>` to publish it.
 
 ### `load_context` — the one trap
 
@@ -157,11 +225,12 @@ placeholder is an error, which catches template typos.
 
 ## Publishing
 
-`convert` prints the `hf upload` command for the card's `repo`; the rendered
-`models/<output>/README.md` is the model card that ships with the weights.
+`convert` prints the `hf upload` command for the card's `repo`, and
+`hy-quant upload` runs the equivalent directly (see [Publish](#publish)). The
+rendered `models/<output>/README.md` is the model card that ships with the weights.
 
 ```bash
-hf upload afanasjev/Hy-MT3-30B-A3B-NVFP4 models/Hy-MT3-30B-A3B-NVFP4 . --repo-type model
+hy-quant upload hy-mt3-30b-a3b -s nvfp4        # -> afanasjev/Hy-MT3-30B-A3B-NVFP4
 ```
 
 ## License

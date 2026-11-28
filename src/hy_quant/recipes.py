@@ -70,6 +70,8 @@ class CardSpec:
     template: str
     author: str = "afanasjev"
     tags: tuple[str, ...] = ()
+    private: bool = False
+    """Create the Hub repository as private (default: public, like the existing cards)."""
 
 
 @dataclass(frozen=True)
@@ -228,13 +230,14 @@ def load_recipe(path: Path) -> Recipe:
         card_where = f"{where} [cards.{key}]"
         if not isinstance(card_raw, dict):
             raise HyQuantError(f"{card_where} must be a table")
-        _check_keys(card_raw, {"repo", "template", "author", "tags"}, card_where)
+        _check_keys(card_raw, {"repo", "template", "author", "tags", "private"}, card_where)
         slug = raw.get("slug") or path.stem
         cards[scheme.name] = CardSpec(
             repo=_required_str(card_raw, "repo", card_where),
             template=card_raw.get("template", f"{slug}-{scheme.name}.md"),
             author=card_raw.get("author", "afanasjev"),
             tags=_str_list(card_raw, "tags", card_where),
+            private=_bool(card_raw, "private", card_where, False),
         )
 
     return Recipe(

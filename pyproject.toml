@@ -12,7 +12,7 @@ license = { text = "Apache-2.0" }
 dependencies = [
     "accelerate>=1.10",
     "datasets>=4.0",
-    "huggingface-hub>=0.30",
+    "huggingface-hub>=2.0",
     "llmcompressor>=0.15.0",
     "safetensors>=0.5",
     "torch>=2.9",
@@ -20,8 +20,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# NVFP4 and W4A16 Marlin kernels live in vLLM, not llm-compressor.
-vllm = ["vllm>=0.13"]
+# torchvision shares the CUDA wheel index below; only needed for vision tooling.
+# vLLM deliberately does not appear here: it pins exact torch builds, which
+# cannot coexist with the "latest torch from the cu13x index" resolution below.
+# Serve the produced checkpoints from the deployment repo instead.
+vision = ["torchvision>=0.20"]
 
 [project.scripts]
 hy-quant = "hy_quant.cli:main"
@@ -31,6 +34,31 @@ packages = ["src/hy_quant"]
 
 [tool.uv]
 package = true
+
+# --------------------------------------------------------------------------- #
+# CUDA wheels
+# --------------------------------------------------------------------------- #
+# PyPI's `torch` is the CPU build. CUDA builds live on PyTorch's own index, and
+# which index is correct depends on the GPU generation:
+#
+#   cu132  Blackwell / DGX Spark (GB10, sm_121a), RTX 50xx, B200   <- default
+#   cu130  Blackwell, one release behind
+#   cu126  Ada / Hopper (RTX 3090/4090, A100, H100)
+#
+# aarch64 (DGX Spark) wheels exist on cu130/cu132 only. To change generations,
+# edit the two URLs here, then `uv sync --inexact`.
+#
+# The index is `explicit`, so it is consulted only for the packages named in
+# [tool.uv.sources]; everything else still resolves from PyPI.
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu132", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cu132", marker = "sys_platform == 'linux'" }]
 
 [tool.ruff]
 line-length = 120
