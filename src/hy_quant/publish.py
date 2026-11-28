@@ -12,6 +12,7 @@ the upload is skipped when every file already matches (``--force`` overrides).
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -99,15 +100,43 @@ def uploadable_files(directory: Path) -> list[Path]:
     return files
 
 
-def _remote_sizes(api, repo_id: str, revision: str | None) -> dict[str, int] | None:
-    """Remote ``{path: size}``, or ``None`` when the repository does not exist yet."""
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(8 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+HUB_MANAGED = (".gitattributes",)
+"""Files the Hub adds itself; they are not part of the conversion output."""
+
+
+def _remote_entries(api, repo_id: str, revision: str | None) -> dict[str, tuple[int, str | None]] | None:
+    """Remote ``{path: (size, sha256)}`` (sha256 is ``None`` for non-LFS files).
+
+    Returns ``None`` when the repository does not exist yet.
+
+    LFS entries are compared by content hash, not size: a re-quantization rewrites
+    every tensor while keeping the shapes, so an output that changed completely
+    still has byte-identical file sizes. Comparing sizes would report "unchanged"
+    and silently leave the previous weights on the Hub. Small non-LFS files
+    (config, tokenizer, README) have no hash in the tree listing, so they fall
+    back to a size comparison.
+    """
     from huggingface_hub.errors import RepositoryNotFoundError
 
     try:
         items = api.list_repo_tree(repo_id, repo_type="model", recursive=True, expand=True, revision=revision)
-        return {item.path: item.size for item in items if hasattr(item, "size")}
     except RepositoryNotFoundError:
         return None
+    entries: dict[str, tuple[int, str | None]] = {}
+    for item in items:
+        if not hasattr(item, "size") or item.path in HUB_MANAGED:
+            continue
+        lfs = getattr(item, "lfs", None)
+        entries[item.path] = (item.size, getattr(lfs, "sha256", None) if lfs is not None else None)
+    return entries
 
 
 def _hf_cli_equivalent(repo_id: str, directory: Path, private: bool) -> str:
@@ -155,7 +184,7 @@ def publish(
     if not files:
         raise HyQuantError(f"{output_dir} is empty")
     total_bytes = sum(path.stat().st_size for path in files)
-    local = {path.relative_to(output_dir).as_posix(): path.stat().st_size for path in files}
+    local: dict[str, Path] = {path.relative_to(output_dir).as_posix(): path for path in files}
 
     reporter.rule(f"{recipe.slug} · {scheme.name} · upload")
     reporter.kv(
@@ -193,8 +222,17 @@ def publish(
         raise HyQuantError(f"the Hugging Face token was rejected: {exc}") from exc
     reporter.step("auth", identity.get("name", "unknown"), f"token {redact(resolved)}", "\033[36m")
 
-    remote = _remote_sizes(api, repo_id, revision)
-    if remote is not None and remote == local and not force:
+    remote = _remote_entries(api, repo_id, revision)
+
+    def differs(path: str) -> bool:
+        remote_size, remote_hash = remote[path]  # caller checked the path exists
+        file = local[path]
+        if remote_hash is not None:
+            return remote_hash != _sha256(file)
+        return remote_size != file.stat().st_size
+
+    unchanged = remote is not None and remote.keys() == local.keys() and not any(differs(p) for p in local)
+    if unchanged and not force:
         reporter.line()
         reporter.done(
             f"{repo_id} already matches {output_dir.name} - nothing to upload",
@@ -213,8 +251,12 @@ def publish(
     if remote is None:
         reporter.step("repo", "does not exist yet, creating it", tag_color="\033[33m")
     else:
-        changed = sorted(set(local) - set(remote)) or sorted(set(remote) - set(local)) or ["contents differ"]
-        reporter.step("diff", f"{len(changed)} path(s) changed", ", ".join(changed[:3]), "\033[33m")
+        added = sorted(set(local) - set(remote))
+        removed = sorted(set(remote) - set(local))
+        modified = sorted(path for path in set(local) & set(remote) if differs(path))
+        summary = f"{len(added)} new, {len(modified)} modified, {len(removed)} removed"
+        detail = ", ".join((added + modified + removed)[:3])
+        reporter.step("diff", summary, detail, "\033[33m")
 
     reporter.step("push", f"{len(files)} files · {format_bytes(total_bytes)}", "", "\033[35m")
     try:
