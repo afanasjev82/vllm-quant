@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.825035712099634,
+  "rms": 0.05975530802546788,
+  "voiced_frame_fraction": 0.3407079646017699,
+  "text_frames": 55,
+  "text": " I am Haru,  yes,  and you,  I am sorry I don't know your name.  I'm Haru,  Haru.  Yes, I'm Haru.  So what are you gonna do to me?  Is it gonna be a pleasant experience? ",
+  "latency_ms_p50": 36.88577900175005,
+  "latency_ms_p95": 38.89563723932952
+}

@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.380738930078223,
+  "rms": 0.056515807078530114,
+  "voiced_frame_fraction": 0.2345132743362832,
+  "text_frames": 39,
+  "text": " I'm gonna read my name is Haru I'm twenty two years old  I'm in the senior  I'm senior  I'm a senior  Twenty two years old  and I'm ",
+  "latency_ms_p50": 34.73757498431951,
+  "latency_ms_p95": 36.23659221921116
+}

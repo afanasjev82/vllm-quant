@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 15.350615405011922,
+  "rms": 0.06819776830012098,
+  "voiced_frame_fraction": 0.4690265486725664,
+  "text_frames": 53,
+  "text": " My name is Haru  I'm twenty two years old  I go running every morning  To clear my head and I am a senior in college  I'm very curious about a lot of things  new technology new startups business economics history  I'm quite easy going person ",
+  "latency_ms_p50": 65.4540810501203,
+  "latency_ms_p95": 68.21811553090811
+}

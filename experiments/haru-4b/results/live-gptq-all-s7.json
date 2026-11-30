@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.518163359025493,
+  "rms": 0.07061605118115284,
+  "voiced_frame_fraction": 0.5575221238938053,
+  "text_frames": 92,
+  "text": " I am Haru,  twenty two,  twenty two. You know,  I am a senior in college. I run most mornings to clear my head.  I'm curious about a lot of things: new technology and startups and business,  economics, history, and so on.  I have a calm, easy going voice.  I like Haru. I talk fast and I like to joke around with my friends.  I'm not very serious. ",
+  "latency_ms_p50": 35.411308985203505,
+  "latency_ms_p95": 37.248670193366706
+}

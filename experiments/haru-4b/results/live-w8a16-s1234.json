@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 26.27025653293822,
+  "rms": 0.050737317996710656,
+  "voiced_frame_fraction": 0.16371681415929204,
+  "text_frames": 29,
+  "text": " My name is Haru  I'm twenty two  What is your name  I'm Haru  what is your name  What is your ",
+  "latency_ms_p50": 111.32408399134874,
+  "latency_ms_p95": 116.9596920022741
+}

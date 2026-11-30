@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 15.530979834962636,
+  "rms": 0.060315126798142375,
+  "voiced_frame_fraction": 0.30973451327433627,
+  "text_frames": 48,
+  "text": " My name is Haru  I'm twenty two  I go running every morning  Clear the head  I'm a quiet person  I will be  I am curious about everything  I want to learn how to use new technology ",
+  "latency_ms_p50": 66.29045400768518,
+  "latency_ms_p95": 68.92131334170699
+}

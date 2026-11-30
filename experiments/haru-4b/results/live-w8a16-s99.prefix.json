@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 10.067083467030898,
+  "rms": 0.07835102528452444,
+  "voiced_frame_fraction": 0.6106194690265486,
+  "text_frames": 101,
+  "text": " I'm not saying to wait an instant.  Okay,  hello, my name is Haru.  I'm twenty two years old and I just got here.  What can you tell me about myself?  I'm an easy going friend.  I talk fast and I walk quickly.  I'm a senior in college.  I go running every morning to clear my head.  I'm also very curious about a lot of things.  New technology, startups, businesses, economics, history. ",
+  "latency_ms_p50": 42.057306971400976,
+  "latency_ms_p95": 44.07970036845654
+}

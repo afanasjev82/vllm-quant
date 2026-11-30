@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 15.191959455027245,
+  "rms": 0.03125470215670435,
+  "voiced_frame_fraction": 0.05309734513274336,
+  "text_frames": 9,
+  "text": " My name is Haru  Haru ",
+  "latency_ms_p50": 65.03449298907071,
+  "latency_ms_p95": 67.67905424349009
+}

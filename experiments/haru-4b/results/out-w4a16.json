@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.66830627899617,
+  "rms": 0.029285162580070342,
+  "voiced_frame_fraction": 0.37610619469026546,
+  "text_frames": 41,
+  "text": " .    The  way  My   This  The  The  We  The  the  Final  Final  I  the    Final.  So  I . ",
+  "latency_ms_p50": 35.85569793358445,
+  "latency_ms_p95": 37.825317587703466
+}

@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.83599089703057,
+  "rms": 0.07158184042622631,
+  "voiced_frame_fraction": 0.5707964601769911,
+  "text_frames": 107,
+  "text": " I'm not sure. My  name is Haru.  I am twenty two years old, a  senior at college.  When I'm not running to mind, I go running every morning.  If I'm not running, I'm curious about  a lot of things.  New tech, new startups, new business, economics, history. I think.  What about you?  What about you, Mister Quilter?  I'm a professor,  and I'm easy going.  Easy going. ",
+  "latency_ms_p50": 36.990883061662316,
+  "latency_ms_p95": 38.34724584594369
+}

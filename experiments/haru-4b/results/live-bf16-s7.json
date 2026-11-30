@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 15.58131275093183,
+  "rms": 0.03730549145213418,
+  "voiced_frame_fraction": 0.09734513274336283,
+  "text_frames": 14,
+  "text": "Good morning I am Haru  Yeah I'm a senior in college ",
+  "latency_ms_p50": 66.79658603388816,
+  "latency_ms_p95": 69.24027097411454
+}

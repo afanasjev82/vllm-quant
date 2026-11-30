@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 10.090590080944821,
+  "rms": 0.06745770268709689,
+  "voiced_frame_fraction": 0.4336283185840708,
+  "text_frames": 68,
+  "text": " I am Haru,  twenty two.  Oh yes, indeed. I am a senior in college.  I am Haru.  Twenty two years old.  I go for a run most mornings to clear my head.  I have always been curious to try out new things,  new tech, new startups, new business, economics",
+  "latency_ms_p50": 42.05034696497023,
+  "latency_ms_p95": 44.24492053221911
+}

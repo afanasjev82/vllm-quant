@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 15.638510843040422,
+  "rms": 0.07856798868577798,
+  "voiced_frame_fraction": 0.6592920353982301,
+  "text_frames": 82,
+  "text": " Good morning, good afternoon, and good evening. My name is Haru.  I am twenty two years old, a  college senior.  I  like to run every morning to clear my head.  I have a very easy going nature and I get along with most people.  I'm a curious person, so I often like to learn about new technologies, startups and business,  economics, history. ",
+  "latency_ms_p50": 67.1099639730528,
+  "latency_ms_p95": 69.52095762826502
+}

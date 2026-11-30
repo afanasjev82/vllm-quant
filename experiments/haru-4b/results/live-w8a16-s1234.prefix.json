@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 10.154428360052407,
+  "rms": 0.02121054111524147,
+  "voiced_frame_fraction": 0.030973451327433628,
+  "text_frames": 6,
+  "text": " I think so. ",
+  "latency_ms_p50": 42.446349980309606,
+  "latency_ms_p95": 44.11787558346987
+}

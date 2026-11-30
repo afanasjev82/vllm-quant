@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.496896045049652,
+  "rms": 0.044524825353823225,
+  "voiced_frame_fraction": 0.18141592920353983,
+  "text_frames": 28,
+  "text": " I'm Haru, I'm twenty two. Yeah.  I go  running every morning,  just to clear my head. ",
+  "latency_ms_p50": 35.362317925319076,
+  "latency_ms_p95": 37.055147252976894
+}

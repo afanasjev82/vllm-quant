@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.562401794013567,
+  "rms": 0.02030282486002892,
+  "voiced_frame_fraction": 0.29646017699115046,
+  "text_frames": 19,
+  "text": " .   I . The . I  The  The   ",
+  "latency_ms_p50": 35.65315005835146,
+  "latency_ms_p95": 37.30016676709056
+}

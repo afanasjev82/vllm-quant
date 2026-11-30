@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 8.839190569939092,
+  "rms": 0.07243603159674483,
+  "voiced_frame_fraction": 0.5486725663716814,
+  "text_frames": 61,
+  "text": " I think we can probably get along  I'm Haru  I'm twenty two years old I'm a senior in college  and I usually go running every morning to clear my head  I'm curious about a lot of things new  technology  startups and business economics history  I've  been",
+  "latency_ms_p50": 36.777890054509044,
+  "latency_ms_p95": 38.5227350750938
+}

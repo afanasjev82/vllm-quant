@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 25.46846037299838,
+  "rms": 0.06672156171419158,
+  "voiced_frame_fraction": 0.38495575221238937,
+  "text_frames": 45,
+  "text": "Hello I'm Haru and I'm 22 years old I'll be senior in college and I go running every morning to clear my head  I'm really curious about a lot of things new technology startups and business economics and history  I'm going talk a little faster now ",
+  "latency_ms_p50": 107.27223195135593,
+  "latency_ms_p95": 113.01735360175371
+}

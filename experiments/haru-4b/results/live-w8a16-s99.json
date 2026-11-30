@@ -1,0 +1,11 @@
+{
+  "frames": 226,
+  "seconds_audio": 30.133333333333333,
+  "wall_seconds": 25.071226136991754,
+  "rms": 0.07461009065131138,
+  "voiced_frame_fraction": 0.5486725663716814,
+  "text_frames": 75,
+  "text": " Good morning, madam. I am Haru.  Yes,  well,  I am twenty-two years old.  I am a senior at college, and I spend most of my mornings going for a run to cool off.  I'm a student of many things.  I am interested in technology, in startups, in business, in economics, in history. ",
+  "latency_ms_p50": 111.9152249302715,
+  "latency_ms_p95": 116.86565387062728
+}
