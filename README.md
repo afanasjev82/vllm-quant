@@ -18,7 +18,92 @@ Nothing in the pipeline knows about Hunyuan or translation: model-specific
 behaviour lives in the recipe (`load_context`, `pipeline`, `ignore`, calibration),
 so any causal LM that `transformers` can load is a candidate.
 
-## Install
+## Running in Docker
+
+The host needs only Docker (with Compose) and the NVIDIA container toolkit: no
+Python, no `uv`, no CUDA wheels. Every command runs in the `hy-quant:latest` image
+(Python 3.12, the locked dependencies from `uv.lock`, torch cu132), with the
+repository's data directories bind-mounted.
+
+```bash
+./build.sh                                   # optional: the first ./hq or ./start.sh builds it too
+./hq list                                    # any hy-quant command, foreground, throwaway container
+./hq convert hy-mt3-7b -s w4a16 --dry-run
+./start.sh convert hy-mt3-7b -s w4a16        # a long job, detached, logged to ./logs/
+./logs.sh -f                                 # follow the newest job log (Ctrl+C stops following only)
+./status.sh                                  # jobs, exit codes, last log lines, MemAvailable
+./stop.sh                                    # stop the running job (SIGINT, 120 s grace); NAME, --all
+./stop.sh --prune                            # only remove exited job containers (logs stay)
+```
+
+The first build downloads about 5-6 GB of wheels (15-30 minutes); later builds
+reuse a BuildKit cache, and the image is rebuilt automatically when `src/`,
+`pyproject.toml`, `uv.lock` or the Dockerfile change. `./hq --exec <cmd>` runs
+anything in the container (`./hq --exec python -m unittest discover -s tests`),
+`./hq --shell` opens a shell. `--cpu` (or `HYQ_CPU=1`) before the command leaves
+the GPU out, which is enough for `list`, `schemes`, `calibration`, `card`, the
+tests and `--dry-run`.
+
+| Host | Container | What |
+|---|---|---|
+| `./models` (`HYQ_MODELS_DIR`, else `HY_QUANT_MODELS`) | `/app/models` | converted checkpoints (owned by your uid) |
+| `./catalog` (`HYQ_CATALOG_DIR`, else `HY_QUANT_CATALOG`) | `/app/catalog` | recipes and card templates (`hy-quant new` writes here) |
+| `./calibration` | `/app/calibration` (read-only) | calibration profiles and data |
+| `~/.cache/huggingface` (`HYQ_HF_HOME`, else `HF_HOME`) | `/hf` (`HF_HOME`) | base-model and dataset downloads, shared with native runs |
+| `./.cache` | `/cache` | Triton / inductor / XDG caches |
+| `./logs` | — | `./start.sh` job logs, `logs/<container>.log` |
+
+Containers run as your uid/gid (`HYQ_UID`/`HYQ_GID`, default `id -u`/`id -g`), so
+nothing in `models/` or `.cache/` ends up owned by root. `HF_HUB_OFFLINE`,
+`HF_DATASETS_OFFLINE` and `NO_COLOR` are passed through from your shell when set.
+
+**`.env` in Docker.** `.env` is not in the image and not mounted; the wrappers
+read it on the host (or the file given with `--env-file`), with the same rules
+as `hy-quant` (your environment wins, quotes and surrounding spaces are
+stripped). Only these keys are used: `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` and
+`HF_NAMESPACE` for `upload`/`publish`, and `HF_HOME`, `HY_QUANT_MODELS`,
+`HY_QUANT_CATALOG` to choose the host directories in the table above (the
+`HYQ_*` variables override them). Anything else in `.env` is ignored, and
+inside the container `HY_QUANT_*` always point at `/app/...`.
+
+**Token.** For `upload`/`publish`, and only then, `./hq` and `./start.sh`
+resolve the token as `hy-quant` does (`HF_TOKEN`, then `HUGGING_FACE_HUB_TOKEN`;
+environment first, then `.env`) and hand it to the container as a read-only
+file (`HF_TOKEN_PATH=/run/secrets/hf_token`) from a private temporary directory
+(`$XDG_RUNTIME_DIR`), never through the container's environment or a command
+line. The file is deleted when the job ends, so a kept `./start.sh` upload
+container holds no secret (`docker inspect` shows only the mount path). With no
+token anywhere, `upload` falls back to an `hf login` token in the HF cache. The
+wrappers warn when `.env` is readable by group or others (`chmod 600 .env`).
+Other jobs cannot pick up an `hf login` token from the mounted cache
+(`HF_TOKEN_PATH` points elsewhere).
+
+**Memory preflight.** GPU memory is unified with system memory on DGX Spark and
+is not charged to the container's cgroup, so a container memory limit protects
+nothing; the wrappers check the host instead. Before a `convert` (not
+`--dry-run`) they refuse when another hy-quant container or a native
+`.venv/bin/hy-quant` is running, or when `MemAvailable` is below 40 GiB.
+Only a convert of catalog slugs whose recipes do not mention `30b` counts as
+small; anything else (a 30B slug, `--all` or an abbreviation such as `--al`, a
+recipe path, a `--catalog-dir` override) needs 100 GiB (`HYQ_MIN_GIB` changes
+either number) and is refused while a vLLM/ltengine container runs. Global
+options before the command (`./hq --models-dir ... convert ...`) are understood. `--force` before the hy-quant command skips the memory and vLLM checks
+(`convert ... --force` after the command is still hy-quant's "re-quantize").
+Inside the container a watchdog sends SIGINT, then SIGTERM after 60 s, when
+`MemAvailable` drops below 6 GiB, and logs a `WATCHDOG` line.
+
+A 30B conversion with the smartech-translate stack stopped:
+
+```bash
+(cd ../smartech-translate && ./stop.sh)        # frees ~40 GiB of unified memory
+./start.sh convert hy-mt3-30b-a3b -s nvfp4
+./logs.sh -f                                   # ~1-2 h; peaks near 93 GiB
+(cd ../smartech-translate && ./start.sh -d)    # after ./status.sh shows exit code 0 (your usual start options)
+```
+
+The native setup below remains the alternative when a local venv is wanted.
+
+## Install (native, without Docker)
 
 ```bash
 uv sync --inexact

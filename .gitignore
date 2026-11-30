@@ -15,6 +15,10 @@ dist/
 .venv/
 .ruff_cache/
 
+# Docker wrappers: job logs (./start.sh) and Triton / inductor caches
+logs/
+.cache/
+
 # llm-compressor scratch space for offloaded weights during conversion
 offload_folder/
 .offload*/

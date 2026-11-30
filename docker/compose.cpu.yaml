@@ -1,0 +1,4 @@
+# Overlay that removes the GPU reservation (HYQ_CPU=1 or --cpu in the wrappers).
+services:
+  hy-quant:
+    deploy: !reset {}

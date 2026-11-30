@@ -1,0 +1,54 @@
+# One service, one job per container. Use the wrappers, not `docker compose up`:
+#   ./hq <args>        foreground, throwaway container
+#   ./start.sh <args>  detached job with a log in ./logs/
+# The HF token is never set here: ./hq and ./start.sh mount it as a read-only file for upload only.
+name: hy-quant
+
+services:
+  hy-quant:
+    image: hy-quant:latest
+    build:
+      context: .
+      args:
+        UID: ${HYQ_UID:-1000}
+        GID: ${HYQ_GID:-1000}
+        GIT_DESCRIBE: ${HYQ_GIT_DESCRIBE:-unknown}
+        SOURCE_HASH: ${HYQ_SOURCE_HASH:-unknown}
+    user: "${HYQ_UID:-1000}:${HYQ_GID:-1000}"
+    working_dir: /app
+    shm_size: 8g
+    restart: "no"
+    # hy-quant handles KeyboardInterrupt, not SIGTERM: give it time to stop cleanly.
+    stop_signal: SIGINT
+    stop_grace_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "3"
+    environment:
+      HY_QUANT_MODELS: /app/models
+      HY_QUANT_CATALOG: /app/catalog
+      HY_QUANT_CALIBRATION: /app/calibration/profiles
+      # Keep `hf login`'s token in the mounted cache out of ordinary jobs (upload gets its own token file).
+      HF_TOKEN_PATH: /home/hyq/.no-hf-token
+      # Passed through from the host shell only when set there.
+      HF_HUB_OFFLINE:
+      HF_DATASETS_OFFLINE:
+      NO_COLOR:
+      HYQ_WATCHDOG_GIB:
+    volumes:
+      - ${HYQ_MODELS_DIR:-./models}:/app/models
+      - ${HYQ_CATALOG_DIR:-./catalog}:/app/catalog
+      - ./calibration:/app/calibration:ro
+      - ./tests:/app/tests:ro
+      - ${HYQ_HF_HOME:-${HOME}/.cache/huggingface}:/hf
+      - ./.cache:/cache
+      - /etc/localtime:/etc/localtime:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

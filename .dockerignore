@@ -1,0 +1,21 @@
+# Only pyproject.toml, uv.lock, .python-version, README.md, src/ and docker/ are needed.
+# Everything else stays out of the build context: secrets, checkpoints, caches.
+.env
+.env.*
+models/
+logs/
+.cache/
+.venv/
+.git/
+.github/
+experiments/
+offload_folder/
+.offload*/
+**/__pycache__/
+**/*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
