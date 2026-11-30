@@ -26,11 +26,11 @@ from transformers import AutoModelForCausalLM
 from transformers.models.hunyuan_v1_dense.configuration_hunyuan_v1_dense import HunYuanDenseV1Config
 from transformers.models.hy_v3.configuration_hy_v3 import HYV3Config
 
-from hy_quant import quantize
-from hy_quant.errors import HyQuantError
-from hy_quant.quantize import MOE_CHECK_PARTIAL, _assert_experts_linearized, _fused_expert_parameters
-from hy_quant.recipes import find_recipe
-from hy_quant.report import Reporter
+from vllm_quant import quantize
+from vllm_quant.errors import VllmQuantError
+from vllm_quant.quantize import MOE_CHECK_PARTIAL, _assert_experts_linearized, _fused_expert_parameters
+from vllm_quant.recipes import find_recipe
+from vllm_quant.report import Reporter
 
 CATALOG = Path(__file__).resolve().parent.parent / "catalog"
 EXPERTS = "model.layers.1.mlp.experts"  # layer 0 of a hy_v3 model is dense
@@ -114,14 +114,14 @@ class GuardTests(unittest.TestCase):
         for calibrate_all in (False, True):
             with self.subTest(moe_calibrate_all_experts=calibrate_all):
                 recipe = moe_recipe(load_context=False, calibrate_all=calibrate_all)
-                with self.assertRaisesRegex(HyQuantError, r"1 MoE module\(s\) still hold fused") as caught:
+                with self.assertRaisesRegex(VllmQuantError, r"1 MoE module\(s\) still hold fused") as caught:
                     _assert_experts_linearized(recipe, model)
                 message = str(caught.exception)
                 self.assertIn(EXPERTS, message)
                 self.assertIn("set load_context = true in [model]", message)
 
     def test_error_does_not_suggest_a_setting_that_is_already_on(self):
-        with self.assertRaises(HyQuantError) as caught:
+        with self.assertRaises(VllmQuantError) as caught:
             _assert_experts_linearized(moe_recipe(load_context=True), tiny_moe())
         message = str(caught.exception)
         self.assertIn("load_context = true left HYV3Experts fused", message)
@@ -145,7 +145,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(upstream.get_non_linearized_moes(model), [])  # the case oneshot would let through
         for load_context in (False, True):
             with self.subTest(load_context=load_context):
-                with self.assertRaisesRegex(HyQuantError, r"2 parameter\(s\) hold fused expert weights") as caught:
+                with self.assertRaisesRegex(VllmQuantError, r"2 parameter\(s\) hold fused expert weights") as caught:
                     _assert_experts_linearized(moe_recipe(load_context=load_context), model)
                 message = str(caught.exception)
                 self.assertIn(f"{EXPERTS}.gate_up_proj", message)
@@ -167,7 +167,7 @@ class MissingUpstreamHelperTests(unittest.TestCase):
         model = tiny_moe()
         for load_context in (False, True):
             with self.subTest(load_context=load_context), without_upstream_detection():
-                with self.assertRaisesRegex(HyQuantError, "hold fused expert weights") as caught:
+                with self.assertRaisesRegex(VllmQuantError, "hold fused expert weights") as caught:
                     _assert_experts_linearized(moe_recipe(load_context=load_context), model)
                 # Suggested only while it is still off.
                 self.assertEqual("set load_context = true in [model]" in str(caught.exception), not load_context)
@@ -201,7 +201,7 @@ class LoadPathTests(unittest.TestCase):
         # One test, in this order: load_context leaves its weight-name mapping registered for
         # the model type, so a plain load after it in the same process gets random experts.
         recipe, model = self.load(load_context=False)
-        with self.assertRaisesRegex(HyQuantError, "set load_context = true"):
+        with self.assertRaisesRegex(VllmQuantError, "set load_context = true"):
             _assert_experts_linearized(recipe, model)
 
         recipe, model = self.load(load_context=True)
@@ -237,7 +237,7 @@ class ConvertTests(unittest.TestCase):
         oneshot = mock.Mock()
         for model in (tiny_moe(), unrecognised_moe()):
             with self.subTest(model=type(model.get_submodule(EXPERTS)).__name__):
-                with self.assertRaisesRegex(HyQuantError, "fused expert weights"):
+                with self.assertRaisesRegex(VllmQuantError, "fused expert weights"):
                     self.convert(moe_recipe(load_context=False, calibrate_all=False), model, oneshot)
         oneshot.assert_not_called()
 

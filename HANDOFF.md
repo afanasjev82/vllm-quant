@@ -1,39 +1,62 @@
-# HANDOFF — all six Hy-MT checkpoints rebuilt with the prompt + reference calibration
+# HANDOFF — vllm-quant (formerly hy-quant)
 
-Closed 2026-11-28 13:30 (+02:00). Nothing is in flight. This file records what was
-done and the facts worth keeping for the next conversion.
+Updated 2026-11-30. This file records the state of the project and the facts worth
+keeping for the next conversion.
 
-## Result
+## State
 
-Every checkpoint was re-quantized with the current calibration profile (a row is a
-complete exchange: translation instruction + reference translation as the
-assistant turn + end-of-sequence token, sampled across the whole split) and
-uploaded. Each Hub repo matches its local output by LFS `sha256`.
+- **Renamed** on 2026-11-30 from `hy-quant` to `vllm-quant`: folder
+  `/home/russel/projects/vllm-quant`, CLI `vllm-quant`, package `vllm_quant`, settings
+  `VLLM_QUANT_*` (were `HY_QUANT_*`), Docker wrapper `./vq` (was `./hq`), job containers
+  `vq-…`, image `vllm-quant:latest`. The catalog grew past Hy-MT (see `experiments/`).
+- **Docker is the default way to run it** (README, "Running in Docker"): only Docker
+  and the NVIDIA container toolkit on the host. The native `.venv` still works
+  (`uv sync --locked`) and was rebuilt after the rename.
+- **Local outputs were deleted** on 2026-11-30 after every one was hash-checked against
+  its Hub repo, so `vllm-quant list` reports all six as `missing`. That is expected; the
+  Hub is the copy of record. `models/` keeps the logs, the 2026-11-28 queue scripts
+  (`chain*.sh`, written for the old name and paths) and `haru-4b/` (captured inputs for
+  the Haru experiment).
+- **Remote:** https://github.com/afanasjev82/vllm-quant (public, `origin`, branch `master`).
 
-| Output | Hub commit | Quantization time |
-|---|---|---|
-| `afanasjev/Hy-MT3-7B-NVFP4` | `1744207b` | 7 min |
-| `afanasjev/Hy-MT3-7B-W4A16-Marlin` | `0b90b43f` | 18 min |
-| `afanasjev/Hy-MT2-7B-W4A16-Marlin` | `7ded21dd` | 19 min |
-| `afanasjev/Hy-MT2-30B-A3B-W4A16-Marlin` | `a1868489` | 1 h 51 min |
-| `afanasjev/Hy-MT3-30B-A3B-W4A16-Marlin` (new repo) | `57c1c680` | 1 h 53 min |
-| `afanasjev/Hy-MT3-30B-A3B-NVFP4` (new repo) | `590961cc` | 47 min |
+## Published checkpoints
 
-`hy-quant list` is the source of truth for local state. It reports `stale` for
-weights whose `calibration.json` is missing or does not match the recipe.
+| Repo | Hub commit | Quantization time | Notes |
+|---|---|---|---|
+| `afanasjev/Hy-MT3-7B-NVFP4` | `1744207b` | 7 min | served by smartech-translate on the GB10 |
+| `afanasjev/Hy-MT3-7B-W4A16-Marlin` | `0b90b43f` | 18 min | |
+| `afanasjev/Hy-MT2-7B-W4A16-Marlin` | `7ded21dd` | 19 min | |
+| `afanasjev/Hy-MT2-30B-A3B-W4A16-Marlin` | `a1868489` | 1 h 51 min | |
+| `afanasjev/Hy-MT3-30B-A3B-W4A16-Marlin` | `57c1c680` | 1 h 53 min | |
+| `afanasjev/Hy-MT3-30B-A3B-NVFP4` | `590961cc` | 47 min | |
+| `afanasjev/Haru-4B-W4A16-Marlin` | `10b336bd` | 6 min (GPTQ) | `experiments/haru-4b/` |
+| `afanasjev/Haru-4B-W8A16-Marlin` | `b843966b` | 1 min (RTN) | `experiments/haru-4b/` |
+
+The Hy-MT checkpoints use the current calibration profile (a row is a complete
+exchange: translation instruction + reference translation as the assistant turn +
+end-of-sequence token, sampled across the whole split).
+
+## Running a job
 
 ```bash
-cd /home/russel/projects/hy-quant
-.venv/bin/hy-quant --no-color list
-.venv/bin/hy-quant upload --all        # uploads only what differs from the Hub
+cd /home/russel/projects/vllm-quant
+./vq list                                          # foreground, throwaway container
+./vq convert hy-mt3-7b -s w4a16 --dry-run
+./start.sh convert hy-mt3-7b -s w4a16 --force      # detached job, preflight + watchdog, logs/<name>.log
+./logs.sh -f                                       # follow the newest job
+./status.sh ; ./stop.sh <name> ; ./stop.sh --prune
+./vq upload hy-mt3-7b -s w4a16 --dry-run           # then without --dry-run (token from .env)
 ```
 
-The run's queue log is `models/reconvert-chain.log` (git-ignored).
+Native alternative: `.venv/bin/vllm-quant <same arguments>`.
+
+After each convert: the output's `calibration.json` exists, `vllm-quant list` says
+`converted`, and `models/<name>.log` has no WARNING about a sample count.
 
 ## The calibration set
 
 ```bash
-.venv/bin/hy-quant calibration hy-mt3-7b        # tokenizer only, no GPU
+./vq --cpu calibration hy-mt3-7b        # tokenizer only, no GPU
 ```
 
 | Tokenizer family | Rows | Tokens | Packed sequences (2048) | sha256 of rendered rows |
@@ -41,70 +64,54 @@ The run's queue log is `models/reconvert-chain.log` (git-ignored).
 | 7B (`hunyuan_v1_dense`) | 6144 | 394,564 | 198 | `536bc0e5…0079888` |
 | 30B-A3B (`hy_v3`) | 6144 | 444,533 | 223 | `f9299cf7…c58e6be0` |
 
-256 rows per direction × 24 directions. hy-quant tokenizes and packs the rows
+256 rows per direction × 24 directions. vllm-quant tokenizes and packs the rows
 itself (whole rows, every block starts at a request) and hands llm-compressor an
 `input_ids` dataset with `num_calibration_samples=None`. Do **not** pass
 `--num-samples` or `--max-seq-length` for anything that gets uploaded: the card's
 "Reproduce" command does not carry overrides.
 
-## Memory: why the 30B run was OOM-killed, and what a 30B job needs
+## Memory: what a 30B job needs
 
-An earlier attempt on 2026-11-28 (04:26 → 06:05, before the queue recorded above)
-at `Hy-MT2-30B-A3B-W4A16-Marlin` was killed by the kernel OOM
+An attempt on 2026-11-28 at `Hy-MT2-30B-A3B-W4A16-Marlin` was killed by the kernel OOM
 killer at layer 41 of 48. It was a capacity problem, not a leak and not sequence
 length:
 
 - A 30B-A3B conversion grows by about 1.4 GiB per layer and peaks near **93 GiB**
-  (used + swap). The successful Nov 21 run shows the same curve; it fit because
-  everything else on the machine held about 12 GiB.
-- At the time of the kill the smartech-translate vLLM stack was up and held roughly
-  40 GiB of unified memory. With the stack down, all three 30B jobs on 2026-11-28
-  ran to completion. `MemAvailable` at exit was 107–108 GiB after the two W4A16
-  jobs and 86 GiB after the NVFP4 job, so re-check the preflight before chaining
-  another 30B job. Stop
-  the stack (`./stop.sh` in smartech-translate) before a 30B job and start it
-  again afterwards.
+  (used + swap).
+- The smartech-translate vLLM stack holds roughly 30–40 GiB of unified memory. With the
+  stack down, all three 30B jobs on 2026-11-28 ran to completion. `MemAvailable` at
+  exit was 107–108 GiB after the two W4A16 jobs and 86 GiB after the NVFP4 job.
 - `--max-seq-length 512` does not help: the activation cache scales with total
   tokens (about 2 GB either way). Run at the recipe default of 2048.
 - On Nov 21 this machine twice hung and rebooted under memory exhaustion instead
-  of OOM-killing. Run a watchdog for every 30B job: abort `hy-quant` when
-  `MemAvailable` drops below 6 GiB.
+  of OOM-killing. On 2026-11-30 two parallel fp32 replays (18 GB each) next to a GPU job
+  filled swap; nothing crashed, but keep heavy jobs apart.
 
-Preflight for a 30B job: `MemAvailable` ≥ 100 GiB and no vLLM container.
-
-```bash
-awk '/MemAvailable/{printf "%.0f GiB\n",$2/1048576}' /proc/meminfo
-docker ps --format '{{.Names}}' | grep -Ei 'vllm|ltengine'    # must print nothing
-```
+`./start.sh convert` enforces this: for a 30B recipe it requires `MemAvailable` ≥ 100 GiB
+and no vLLM container (it never stops other stacks; stop smartech-translate yourself
+with its own `./stop.sh` and start it again afterwards), ≥ 40 GiB otherwise, and it
+runs a watchdog that interrupts the job below 6 GiB. GPU memory is not charged to the
+container's cgroup, so a Docker memory limit is no protection.
 
 Not tried, only if the footprint must come down later: `layerwise_compression=True`
 in `_oneshot_kwargs` (test on a 7B model first).
 
-## Running a job by hand
-
-```bash
-cd /home/russel/projects/hy-quant
-.venv/bin/hy-quant convert hy-mt2-30b-a3b -s w4a16 --force
-.venv/bin/hy-quant upload  hy-mt2-30b-a3b -s w4a16 --dry-run     # then without --dry-run
-```
-
-After each convert: the output's `calibration.json` exists, `hy-quant list` says
-`converted`, and `models/<name>.log` has no WARNING about a sample count.
-
 ## Gotchas
 
-- **`hy-quant` is not on `PATH`.** Use `.venv/bin/hy-quant …`.
 - **Do not trust `$?` inside `$(date)` in a queue script.** Capture the exit code
   in a variable on its own line.
+- **`pgrep -f` / `pkill -f` match their own shell** when the pattern is part of that
+  shell's command line. Match a process title or path prefix instead.
 - **`convert` skips an existing output.** Pass `--force` when re-quantizing. A
   stale output is skipped with its card left untouched.
 - **Check `models/*.log` after every run.** llm-compressor's console output is
   suppressed to ERROR; the per-output log has the detail. The log appends across
   runs — look at the timestamps.
 - **Upload change detection compares LFS `sha256`** (commit `9640375`).
-- **`HF_TOKEN`** comes from `.env` (git-ignored) or the environment.
-- **`models/` is git-ignored.**
-- A VS Code black formatter (line length 88) is attached to this venv; the repo
+- **`HF_TOKEN`** comes from `.env` (git-ignored) or the environment. In Docker it is
+  passed only to `upload`/`publish`, as a mounted file. Keep `.env` at mode 600.
+- **`models/`, `logs/` and `.cache/` are git-ignored.**
+- A VS Code black formatter (line length 88) may be attached to the venv; the repo
   uses ruff at 120 columns. Do not commit its reflows.
 
 ## Facts worth not rediscovering
@@ -117,14 +124,23 @@ After each convert: the output's `calibration.json` exists, `hy-quant list` says
   fused layouts with other names (JetMoe's 3-D `weight`, DBRX's `w1`/`v1`/`w2`) pass it.
 - llm-compressor 0.15's `oneshot` linearizes fused experts it recognises by itself
   when the model was loaded without `load_context` (a warning in the log file and
-  a "Linearizing experts" progress bar). hy-quant stops before that path is taken.
+  a "Linearizing experts" progress bar). vllm-quant stops before that path is taken.
 - llm-compressor 0.15's `oneshot` defaults `moe_calibrate_all_experts` to true, and
-  hy-quant forwards the argument only when the recipe sets it to true. Neither
+  vllm-quant forwards the argument only when the recipe sets it to true. Neither
   leaving the flag out nor writing `false` turns all-expert calibration off.
 - `load_context` leaves its weight-name mapping registered for the model type.
   A plain `from_pretrained` of a `hy_v3` checkpoint later in the same process
   loads randomly initialised experts (transformers prints a LOAD REPORT with
   MISSING keys, nothing fails). Use a fresh process for an unquantized baseline.
+- llm-compressor converts offset RMSNorms (`1 + w`: Gemma, Qwen3.5/Qwen3-Next) for
+  calibration and back, which in bf16 moves the norm weights slightly (81 tensors by
+  up to 0.016 on Haru-4B). Hy-MT's norms are not of that type. For such models, copy
+  the unquantized tensors back from the base model before uploading
+  (`experiments/haru-4b/restore_unquantized.py`, checked by `integrity.py`).
+- AWQ (llm-compressor 0.15, `AWQModifier` + RTN or + GPTQ) broke Haru-4B's Qwen3.5
+  backbone (KL against bf16 1.3–1.8, worse than plain RTN), where GPTQ alone gave
+  0.008. Not investigated further; suspect the offset norms or the linear-attention
+  mappings.
 - `hy_v3` = Hy-MT2/Hy-MT3-30B-A3B; `hunyuan_v1_dense` = the 7B models. The two
   families have different tokenizers and chat templates; the hy_v3 template only
   writes the end-of-sequence token in training mode, so `calibration.render_row`
@@ -137,13 +153,3 @@ After each convert: the output's `calibration.json` exists, `hy-quant list` says
   unquantized Hy-MT3-7B, 44.51 for its W4A16 output and 45.48 for its NVFP4
   output; the previous prompt-only calibration gave 44.26 and 44.88. That is no
   regression and no measurable gain. The 30B outputs were not measured.
-
-## Checks that closed this run
-
-- `hy-quant list`: 6/6 `converted`, none `stale`.
-- Every output has `calibration.json` with the sha256 from the table above.
-- Every `README.md` says "6144 multilingual sentence pairs".
-- `hy-quant upload --all` reports every repo as already matching (`--dry-run`
-  does not compare with the Hub; a plain run uploads only what differs).
-- smartech-translate vLLM stack is back up, serving `afanasjev/Hy-MT3-7B-NVFP4`
-  at Hub commit `1744207b`.

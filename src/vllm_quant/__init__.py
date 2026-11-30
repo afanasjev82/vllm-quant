@@ -1,14 +1,14 @@
-"""Recipe-driven quantization pipeline for Hunyuan Hy-MT translation models."""
+"""Recipe-driven quantization of Hugging Face models into compressed-tensors checkpoints for vLLM."""
 
 from __future__ import annotations
 
-from .errors import HyQuantError
+from .errors import VllmQuantError
 from .recipes import Recipe, load_recipe, load_recipes
 from .schemes import SCHEMES, Scheme, resolve_scheme
 
 __all__ = [
     "SCHEMES",
-    "HyQuantError",
+    "VllmQuantError",
     "Recipe",
     "Scheme",
     "load_recipe",

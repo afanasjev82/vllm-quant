@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import calibration, cards
 from .calibration import CalibrationSet, CalibrationSpec
-from .errors import HyQuantError
+from .errors import VllmQuantError
 from .recipes import Recipe
 from .report import Phase, Reporter, format_bytes, format_duration, shorten
 from .schemes import Scheme, build_modifier
@@ -98,10 +98,10 @@ def check_hardware(scheme: Scheme) -> None:
     import torch
 
     if not torch.cuda.is_available():
-        raise HyQuantError(f"scheme {scheme.name!r} needs an NVIDIA Blackwell GPU, but no CUDA device was found")
+        raise VllmQuantError(f"scheme {scheme.name!r} needs an NVIDIA Blackwell GPU, but no CUDA device was found")
     capability = torch.cuda.get_device_capability()
     if capability < (10, 0):
-        raise HyQuantError(
+        raise VllmQuantError(
             f"scheme {scheme.name!r} needs an NVIDIA Blackwell GPU (compute capability >= 10.0), "
             f"but {torch.cuda.get_device_name()} reports sm_{capability[0]}{capability[1]}"
         )
@@ -205,7 +205,7 @@ def _assert_experts_linearized(recipe: Recipe, model) -> str:
             if recipe.model.load_context
             else "set load_context = true in [model] so llm-compressor linearizes the experts while loading"
         )
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{recipe.slug}: {len(recognised)} MoE module(s) still hold fused expert weights (e.g. {name}); {fix}"
         )
 
@@ -218,7 +218,7 @@ def _assert_experts_linearized(recipe: Recipe, model) -> str:
             if get_non_linearized_moes is None and not recipe.model.load_context
             else ""
         )
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{recipe.slug}: {len(stray)} parameter(s) hold fused expert weights that llm-compressor did not "
             f"linearize (e.g. {stray[0]}); a targets=\"Linear\" recipe would leave them unquantized{advice}"
         )
@@ -321,7 +321,7 @@ def convert(
     started = time.monotonic()
     for name, value in (("--num-samples", num_samples), ("--max-seq-length", max_seq_length)):
         if value is not None and value <= 0:
-            raise HyQuantError(f"{name} must be a positive integer, got {value}")
+            raise VllmQuantError(f"{name} must be a positive integer, got {value}")
     # Apply the overrides to the recipe itself, so the plan, the calibration set,
     # the oneshot arguments and the model card all describe the same run.
     recipe = replace(
@@ -335,7 +335,7 @@ def convert(
     output_dir = recipe.output_dir(scheme, models_root)
 
     if recipe.calibration.max_seq_length < scheme.min_seq_len:
-        raise HyQuantError(f"scheme {scheme.name!r} needs max_seq_length >= {scheme.min_seq_len}")
+        raise VllmQuantError(f"scheme {scheme.name!r} needs max_seq_length >= {scheme.min_seq_len}")
 
     rows, output_dir = _plan_rows(recipe, scheme, models_root, device_map)
     _header(reporter, recipe, scheme, dry_run=dry_run)
@@ -347,7 +347,7 @@ def convert(
     card_path = cards.card_destination(recipe, scheme, models_root) if write_card else None
 
     if looks_converted(output_dir) and not force:
-        redo = ("redo", f"hy-quant convert {recipe.slug} -s {scheme.name} --force")
+        redo = ("redo", f"vllm-quant convert {recipe.slug} -s {scheme.name} --force")
         reporter.line()
         if not calibration_is_current(recipe, output_dir):
             # The card describes the recipe; refreshing it here would put today's
@@ -433,7 +433,7 @@ def convert(
     extra = []
     if card_path is not None:
         extra.append(("card", shorten(card_path)))
-    extra.append(("publish", f"hy-quant upload {recipe.slug} -s {scheme.name}"))
+    extra.append(("publish", f"vllm-quant upload {recipe.slug} -s {scheme.name}"))
     reporter.done(
         f"{output_dir.name} · {format_bytes(total_bytes)} · {len(files)} files · {format_duration(elapsed)}",
         extra,

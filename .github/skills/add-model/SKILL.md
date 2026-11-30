@@ -1,6 +1,6 @@
 ---
 name: add-model
-description: Add a new base model to the hy-quant catalog (recipe.toml plus model card templates) so it can be quantized, published and reproduced. Use when the user names a new Hugging Face model to support, says "add this model", "support <model-id>", or wants another quantization scheme for an existing model.
+description: Add a new base model to the vllm-quant catalog (recipe.toml plus model card templates) so it can be quantized, published and reproduced. Use when the user names a new Hugging Face model to support, says "add this model", "support <model-id>", or wants another quantization scheme for an existing model.
 ---
 
 # Add a model to the catalog
@@ -15,7 +15,7 @@ catalog/<slug>/
 ```
 
 `<slug>` is lowercase (`hy-mt3-1.8b`). The slug is the CLI name:
-`hy-quant convert hy-mt3-1.8b`.
+`vllm-quant convert hy-mt3-1.8b`.
 
 ## Steps
 
@@ -28,7 +28,7 @@ catalog/<slug>/
 2. **Scaffold:**
 
    ```bash
-   uv run hy-quant new <slug> \
+   uv run vllm-quant new <slug> \
      --model-id tencent/Hy-MT3-1.8B \
      --schemes w4a16 nvfp4 \
      --family hy-mt3 \
@@ -73,9 +73,9 @@ catalog/<slug>/
 5. **Verify without converting:**
 
    ```bash
-   uv run hy-quant convert <slug> --dry-run    # plan: modifier, ignore, calibration, output
-   uv run hy-quant card <slug> -s w4a16        # rendered card, no unresolved placeholders
-   uv run hy-quant list                        # entry appears, status "missing"
+   uv run vllm-quant convert <slug> --dry-run    # plan: modifier, ignore, calibration, output
+   uv run vllm-quant card <slug> -s w4a16        # rendered card, no unresolved placeholders
+   uv run vllm-quant list                        # entry appears, status "missing"
    ```
 
    `--dry-run` prints the plan. Read it: a wrong `pipeline` is visible there
@@ -86,9 +86,9 @@ catalog/<slug>/
 6. **Convert and publish:**
 
    ```bash
-   uv run hy-quant convert <slug>              # every scheme the recipe declares
-   uv run hy-quant upload <slug> --dry-run     # target repo, file count, size, token
-   uv run hy-quant upload <slug>
+   uv run vllm-quant convert <slug>              # every scheme the recipe declares
+   uv run vllm-quant upload <slug> --dry-run     # target repo, file count, size, token
+   uv run vllm-quant upload <slug>
    ```
 
 ## Traps
@@ -127,7 +127,7 @@ budget, not sample count**: a row is only ~65-75 tokens, so a naive
 choosing (tokenizer only, no GPU):
 
 ```bash
-uv run hy-quant calibration <slug> --show 2
+uv run vllm-quant calibration <slug> --show 2
 ```
 
 Check that the rendered rows end with the model's end-of-sequence token and that
@@ -141,5 +141,5 @@ inference `prompt`; both are documented in the README's calibration section.
 
 - `convert --dry-run` plan matches the model (especially `load_context`/`pipeline`).
 - Cards render with no leftovers and no TODOs, and the vLLM command is real.
-- `hy-quant list` shows the entry.
+- `vllm-quant list` shows the entry.
 - Committed as `feat(catalog): add <slug>` together with its cards.

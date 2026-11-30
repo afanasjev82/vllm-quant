@@ -481,7 +481,7 @@ wheels = [
 ]
 
 [[package]]
-name = "hy-quant"
+name = "vllm-quant"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

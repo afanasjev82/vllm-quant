@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .calibration import CalibrationSpec, Profile, check_prompt, load_profile, parse_pairs
-from .errors import HyQuantError
+from .errors import VllmQuantError
 from .paths import calibration_profiles_dir, catalog_dir, project_root
 from .schemes import SCHEMES, Scheme, resolve_scheme
 
@@ -124,48 +124,48 @@ class Recipe:
 def _table(raw: dict[str, Any], key: str, where: str) -> dict[str, Any]:
     value = raw.get(key, {})
     if not isinstance(value, dict):
-        raise HyQuantError(f"{where}: [{key}] must be a table")
+        raise VllmQuantError(f"{where}: [{key}] must be a table")
     return value
 
 
 def _check_keys(table: dict[str, Any], allowed: set[str], where: str) -> None:
     unknown = set(table) - allowed
     if unknown:
-        raise HyQuantError(f"{where}: unknown key(s) {sorted(unknown)}; allowed: {sorted(allowed)}")
+        raise VllmQuantError(f"{where}: unknown key(s) {sorted(unknown)}; allowed: {sorted(allowed)}")
 
 
 def _required_str(table: dict[str, Any], key: str, where: str) -> str:
     value = table.get(key)
     if not isinstance(value, str) or not value:
-        raise HyQuantError(f"{where}: missing required string {key!r}")
+        raise VllmQuantError(f"{where}: missing required string {key!r}")
     return value
 
 
 def _bool(table: dict[str, Any], key: str, where: str, default: bool) -> bool:
     value = table.get(key, default)
     if not isinstance(value, bool):
-        raise HyQuantError(f"{where}: {key!r} must be true or false")
+        raise VllmQuantError(f"{where}: {key!r} must be true or false")
     return value
 
 
 def _int(table: dict[str, Any], key: str, where: str, default: int) -> int:
     value = table.get(key, default)
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise HyQuantError(f"{where}: {key!r} must be a positive integer")
+        raise VllmQuantError(f"{where}: {key!r} must be a positive integer")
     return value
 
 
 def _choice(table: dict[str, Any], key: str, where: str, default: str, choices: tuple[str, ...]) -> str:
     value = table.get(key, default)
     if value not in choices:
-        raise HyQuantError(f"{where}: {key!r} must be one of {list(choices)}, got {value!r}")
+        raise VllmQuantError(f"{where}: {key!r} must be one of {list(choices)}, got {value!r}")
     return value
 
 
 def _str_list(table: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
     value = table.get(key, [])
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise HyQuantError(f"{where}: {key!r} must be a list of strings")
+        raise VllmQuantError(f"{where}: {key!r} must be a list of strings")
     return tuple(value)
 
 
@@ -210,11 +210,11 @@ def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
     profile_name = calibration_raw.get("profile")
     if profile_name is not None:
         if not isinstance(profile_name, str):
-            raise HyQuantError(f"{at}: 'profile' must be a string")
+            raise VllmQuantError(f"{at}: 'profile' must be a string")
         profile = load_profile(profile_name, calibration_profiles_dir())
         for key in _PROFILE_OWNED_KEYS:
             if key in calibration_raw:
-                raise HyQuantError(
+                raise VllmQuantError(
                     f"{at}: {key!r} cannot be combined with profile {profile_name!r} "
                     f"(the profile defines it); override only num_samples/max_seq_length/split"
                 )
@@ -225,18 +225,18 @@ def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
     prompt = calibration_raw.get("prompt") or (profile.prompt if profile else None)
 
     if path and (dataset or pairs):
-        raise HyQuantError(f"{at}: 'path' cannot be combined with 'dataset' or [[pairs]]")
+        raise VllmQuantError(f"{at}: 'path' cannot be combined with 'dataset' or [[pairs]]")
     if not path and not dataset:
-        raise HyQuantError(f"{at}: set 'dataset', 'path', or 'profile'")
+        raise VllmQuantError(f"{at}: set 'dataset', 'path', or 'profile'")
 
     if pairs and not prompt:
-        raise HyQuantError(f"{at}: [[pairs]] requires a 'prompt' with {{source_text}} and {{target_lang}}")
+        raise VllmQuantError(f"{at}: [[pairs]] requires a 'prompt' with {{source_text}} and {{target_lang}}")
     if prompt is not None:
         check_prompt(prompt, at)
         if not pairs:
-            raise HyQuantError(f"{at}: 'prompt' only applies together with [[pairs]]")
+            raise VllmQuantError(f"{at}: 'prompt' only applies together with [[pairs]]")
     if "include_reference" in calibration_raw and not pairs:
-        raise HyQuantError(f"{at}: 'include_reference' only applies together with [[pairs]]")
+        raise VllmQuantError(f"{at}: 'include_reference' only applies together with [[pairs]]")
 
     default_samples = profile.num_samples if profile else 256
     default_seq = profile.max_seq_length if profile else 2048
@@ -245,7 +245,7 @@ def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
 
     revision = calibration_raw.get("revision", profile.revision if profile else None)
     if revision is not None and (not isinstance(revision, str) or not revision or not dataset):
-        raise HyQuantError(f"{at}: 'revision' must be a non-empty string and needs a 'dataset'")
+        raise VllmQuantError(f"{at}: 'revision' must be a non-empty string and needs a 'dataset'")
 
     calibration = CalibrationSpec(
         dataset=dataset,
@@ -264,7 +264,7 @@ def _parse_calibration(raw: dict[str, Any], where: str) -> CalibrationSpec:
     if calibration.path:
         resolved = (project_root() / calibration.path).resolve()
         if not resolved.is_file():
-            raise HyQuantError(f"{at}: path {calibration.path!r} does not exist ({resolved})")
+            raise VllmQuantError(f"{at}: path {calibration.path!r} does not exist ({resolved})")
     return calibration
 
 
@@ -275,16 +275,16 @@ def load_recipe(entry_dir: Path) -> Recipe:
     """Parse and validate one catalog entry (``<slug>/recipe.toml``)."""
     entry_dir = Path(entry_dir).resolve()
     if entry_dir.name != entry_dir.name.lower() or not _SLUG.match(entry_dir.name):
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{entry_dir.name}: catalog directory names must be lowercase slugs matching {_SLUG.pattern}"
         )
     path = entry_dir / RECIPE_FILENAME
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise HyQuantError(f"recipe not found: {path}") from None
+        raise VllmQuantError(f"recipe not found: {path}") from None
     except tomllib.TOMLDecodeError as exc:
-        raise HyQuantError(f"{path}: invalid TOML: {exc}") from None
+        raise VllmQuantError(f"{path}: invalid TOML: {exc}") from None
 
     where = f"{entry_dir.name}/{RECIPE_FILENAME}"
     _check_keys(raw, {"schemes", "model", "calibration", "quant", "cards"}, where)
@@ -333,7 +333,7 @@ def load_recipe(entry_dir: Path) -> Recipe:
     )
     pipeline = quant_raw.get("pipeline")
     if pipeline is not None and pipeline not in _PIPELINES:
-        raise HyQuantError(f"{where} [quant]: 'pipeline' must be one of {list(_PIPELINES)}")
+        raise VllmQuantError(f"{where} [quant]: 'pipeline' must be one of {list(_PIPELINES)}")
 
     gptq_raw = _table(quant_raw, "gptq", f"{where} [quant]")
     _check_keys(gptq_raw, {"block_size", "dampening_frac", "actorder"}, f"{where} [quant.gptq]")
@@ -353,25 +353,25 @@ def load_recipe(entry_dir: Path) -> Recipe:
 
     scheme_names = _str_list(raw, "schemes", where)
     if not scheme_names:
-        raise HyQuantError(f"{where}: 'schemes' must list at least one scheme, e.g. schemes = [\"w4a16\"]")
+        raise VllmQuantError(f"{where}: 'schemes' must list at least one scheme, e.g. schemes = [\"w4a16\"]")
     schemes = tuple(resolve_scheme(name) for name in scheme_names)
     if len({scheme.name for scheme in schemes}) != len(schemes):
-        raise HyQuantError(f"{where}: 'schemes' lists the same scheme twice (aliases are resolved first)")
+        raise VllmQuantError(f"{where}: 'schemes' lists the same scheme twice (aliases are resolved first)")
 
     cards_raw = _table(raw, "cards", where)
     cards: dict[str, CardSpec] = {}
     for key, card_raw in cards_raw.items():
         scheme = resolve_scheme(key)
         if scheme not in schemes:
-            raise HyQuantError(f"{where}: [cards.{key}] targets scheme {scheme.name!r}, which is not in 'schemes'")
+            raise VllmQuantError(f"{where}: [cards.{key}] targets scheme {scheme.name!r}, which is not in 'schemes'")
         card_where = f"{where} [cards.{key}]"
         if not isinstance(card_raw, dict):
-            raise HyQuantError(f"{card_where} must be a table")
+            raise VllmQuantError(f"{card_where} must be a table")
         _check_keys(card_raw, {"repo", "template", "author", "tags", "private"}, card_where)
         template = card_raw.get("template", f"{scheme.name}.md")
         template_path = (entry_dir / template).resolve()
         if entry_dir not in template_path.parents:
-            raise HyQuantError(f"{card_where}: 'template' must stay inside {entry_dir}")
+            raise VllmQuantError(f"{card_where}: 'template' must stay inside {entry_dir}")
         cards[scheme.name] = CardSpec(
             repo=_required_str(card_raw, "repo", card_where),
             template=template,
@@ -395,10 +395,10 @@ def load_recipes(directory: Path | None = None) -> list[Recipe]:
     """Load every catalog entry, sorted by slug."""
     directory = Path(directory) if directory is not None else catalog_dir()
     if not directory.is_dir():
-        raise HyQuantError(f"catalog directory not found: {directory}")
+        raise VllmQuantError(f"catalog directory not found: {directory}")
     entries = sorted(path.parent for path in directory.glob(f"*/{RECIPE_FILENAME}"))
     if not entries:
-        raise HyQuantError(f"no <slug>/{RECIPE_FILENAME} entries in {directory}")
+        raise VllmQuantError(f"no <slug>/{RECIPE_FILENAME} entries in {directory}")
     return [load_recipe(entry) for entry in entries]
 
 
@@ -415,7 +415,7 @@ def find_recipe(slug: str, directory: Path | None = None) -> Recipe:
         if recipe.slug == slug:
             return recipe
     known = ", ".join(recipe.slug for recipe in recipes)
-    raise HyQuantError(f"unknown model {slug!r}; available: {known}")
+    raise VllmQuantError(f"unknown model {slug!r}; available: {known}")
 
 
 def describe_schemes() -> str:
@@ -426,7 +426,7 @@ def card_template_path(recipe: Recipe, scheme: Scheme) -> Path:
     """Resolve this entry's card template for ``scheme``."""
     card = recipe.card_for(scheme)
     if card is None:
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{recipe.slug}: no [cards.{scheme.name}] section, so there is no model card to render. "
             f"Add it plus a {scheme.name}.md template to {recipe.entry_dir}"
         )

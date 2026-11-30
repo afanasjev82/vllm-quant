@@ -15,10 +15,10 @@ from unittest import mock
 
 from datasets import Dataset
 
-from hy_quant import calibration, quantize
-from hy_quant.calibration import CalibrationSpec, PairSpec
-from hy_quant.errors import HyQuantError
-from hy_quant.recipes import _parse_calibration, find_recipe
+from vllm_quant import calibration, quantize
+from vllm_quant.calibration import CalibrationSpec, PairSpec
+from vllm_quant.errors import VllmQuantError
+from vllm_quant.recipes import _parse_calibration, find_recipe
 
 PROMPT = "Translate into {target_lang}:\n\n{source_text}"
 
@@ -116,7 +116,7 @@ class PairRowsTest(unittest.TestCase):
         self.assertEqual(len({(row.direction, row.source_text) for row in rows}), 60)
 
     def test_too_few_usable_rows_is_an_error(self):
-        with patched_loader(rows=5), self.assertRaisesRegex(HyQuantError, "only 5 usable rows among 5 sampled"):
+        with patched_loader(rows=5), self.assertRaisesRegex(VllmQuantError, "only 5 usable rows among 5 sampled"):
             calibration.load_pair_rows(spec())
 
     def test_an_uneven_budget_differs_by_at_most_one_row_per_direction(self):
@@ -231,7 +231,7 @@ class RecipeParsingTest(unittest.TestCase):
         self.assertTrue(parsed.concatenate_data)
 
     def test_a_profile_owns_its_data_keys(self):
-        with self.assertRaisesRegex(HyQuantError, "cannot be combined with profile"):
+        with self.assertRaisesRegex(VllmQuantError, "cannot be combined with profile"):
             _parse_calibration(
                 {"calibration": {"profile": "opus-100-translation", "include_reference": False}}, "x/recipe.toml"
             )

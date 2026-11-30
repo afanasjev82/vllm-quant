@@ -2,10 +2,10 @@
 
 [higurashi-ai/Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) is a full-duplex spoken dialogue
 model: a Qwen3.5-4B text backbone (`lm.*`) plus audio projections, a MeanFlow head and a VibeVoice codec,
-all in one `model.safetensors` with `model_type: "haru"`. hy-quant's normal path cannot load it
+all in one `model.safetensors` with `model_type: "haru"`. vllm-quant's normal path cannot load it
 (transformers has no `haru` class), and text calibration does not fit it (the language model's inputs are
 text embeddings summed with audio latents). So this directory holds the scripts of a one-off run, outside
-the catalog. They were written for a spike: they work, but they are not hy-quant commands.
+the catalog. They were written for a spike: they work, but they are not vllm-quant commands.
 
 Published results (2026-11-30):
 
@@ -29,6 +29,10 @@ generated from (`gate-results.json`, `live-<build>-s<seed>.json`).
   stream of fragments). Calibration must use the model's real inputs: `capture.py` records every
   `inputs_embeds` the bf16 PyTorch model receives during duplex sessions.
 - **Two layers carry most of the 4-bit error:** layer 0's linear attention and layer 31.
+- **AWQ fails, GPTQ is the choice.** With the same captured inputs and layer set, llm-compressor 0.15's
+  `AWQModifier` followed by RTN gave KL 1.80 and followed by GPTQ 1.29 (`results/gate-awq.txt`), worse
+  than plain RTN (1.02), while GPTQ alone gave 0.008. Not investigated; AWQ folds its scales into the
+  offset norms, which is a likely suspect.
 - **FP8 W8A8 fails** on these inputs (KL 0.85): quantizing activations of the summed speech+text embeddings
   costs too much. Weight-only INT8 is nearly lossless. NVFP4 was not tried: llm-compressor 0.15 has no
   fused-scale mapping for `in_proj_qkv` + `in_proj_z`, which vLLM fuses.
@@ -56,7 +60,7 @@ $HARU_DIR/
 
 Two Python environments:
 
-- hy-quant's own `.venv` (llm-compressor 0.15, transformers 5.21) for extract / quantize / gate / upload.
+- vllm-quant's own `.venv` (llm-compressor 0.15, transformers 5.21) for extract / quantize / gate / upload.
 - `$HARU_DIR/venv` for capture and serving: `uv venv --python 3.12 $HARU_DIR/venv`, then
   `uv pip install vllm==0.32.0 vllm-omni==0.32.0 triton 'transformers>=5.16' tokenizers safetensors huggingface-hub numpy scipy soundfile 'aiohttp>=3.10,<4'`
   and `uv pip install --no-deps -e $HARU_DIR/Haru/haru -e $HARU_DIR/Haru/haru_vllm`. `--no-deps` because

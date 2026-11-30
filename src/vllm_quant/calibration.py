@@ -15,7 +15,7 @@ Profiles live in ``calibration/profiles/<name>.toml`` and are committed alongsid
 the catalog. A recipe may also declare ``[[calibration.pairs]]`` inline instead.
 
 Everything here needs only ``datasets`` and a tokenizer -- never model weights or
-a GPU -- so ``hy-quant calibration <slug>`` can show the exact set a conversion
+a GPU -- so ``vllm-quant calibration <slug>`` can show the exact set a conversion
 would use. Heavy imports stay inside functions to keep the metadata commands fast.
 """
 
@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .errors import HyQuantError
+from .errors import VllmQuantError
 from .paths import calibration_profiles_dir, project_root
 
 SEED = 42
@@ -172,7 +172,7 @@ class PairSpec:
     @property
     def codes(self) -> tuple[str, str]:
         if "-" not in self.config:
-            raise HyQuantError(f"pair config {self.config!r} must look like 'src-tgt'")
+            raise VllmQuantError(f"pair config {self.config!r} must look like 'src-tgt'")
         source, target = self.config.split("-", 1)
         return source, target
 
@@ -281,20 +281,20 @@ def parse_pairs(raw: object, where: str) -> tuple[PairSpec, ...]:
     if raw is None:
         return ()
     if not isinstance(raw, list):
-        raise HyQuantError(f"{where}: [[pairs]] must be an array of tables")
+        raise VllmQuantError(f"{where}: [[pairs]] must be an array of tables")
     pairs = []
     for index, entry in enumerate(raw):
         if not isinstance(entry, dict):
-            raise HyQuantError(f"{where}: [[pairs]] entry {index} must be a table")
+            raise VllmQuantError(f"{where}: [[pairs]] entry {index} must be a table")
         unknown = set(entry) - {"config", "bidirectional"}
         if unknown:
-            raise HyQuantError(f"{where}: [[pairs]] entry {index} has unknown key(s) {sorted(unknown)}")
+            raise VllmQuantError(f"{where}: [[pairs]] entry {index} has unknown key(s) {sorted(unknown)}")
         config = entry.get("config")
         if not isinstance(config, str) or "-" not in config:
-            raise HyQuantError(f"{where}: [[pairs]] entry {index} needs config = 'src-tgt'")
+            raise VllmQuantError(f"{where}: [[pairs]] entry {index} needs config = 'src-tgt'")
         bidirectional = entry.get("bidirectional", True)
         if not isinstance(bidirectional, bool):
-            raise HyQuantError(f"{where}: [[pairs]] entry {index}: 'bidirectional' must be true or false")
+            raise VllmQuantError(f"{where}: [[pairs]] entry {index}: 'bidirectional' must be true or false")
         pairs.append(PairSpec(config=config, bidirectional=bidirectional))
     return tuple(pairs)
 
@@ -302,28 +302,28 @@ def parse_pairs(raw: object, where: str) -> tuple[PairSpec, ...]:
 def check_prompt(prompt: object, where: str) -> str:
     """A pair prompt must be a string carrying both placeholders."""
     if not isinstance(prompt, str) or "{source_text}" not in prompt or "{target_lang}" not in prompt:
-        raise HyQuantError(f"{where}: 'prompt' must be a string containing both {{source_text}} and {{target_lang}}")
+        raise VllmQuantError(f"{where}: 'prompt' must be a string containing both {{source_text}} and {{target_lang}}")
     return prompt
 
 
 def _positive_int(raw: dict, key: str, where: str, default: int) -> int:
     value = raw.get(key, default)
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise HyQuantError(f"{where}: {key!r} must be a positive integer")
+        raise VllmQuantError(f"{where}: {key!r} must be a positive integer")
     return value
 
 
 def _flag(raw: dict, key: str, where: str, default: bool) -> bool:
     value = raw.get(key, default)
     if not isinstance(value, bool):
-        raise HyQuantError(f"{where}: {key!r} must be true or false")
+        raise VllmQuantError(f"{where}: {key!r} must be true or false")
     return value
 
 
 def _text(raw: dict, key: str, where: str, default: str | None = None) -> str:
     value = raw.get(key, default)
     if not isinstance(value, str) or not value:
-        raise HyQuantError(f"{where}: {key!r} must be a non-empty string")
+        raise VllmQuantError(f"{where}: {key!r} must be a non-empty string")
     return value
 
 
@@ -348,20 +348,20 @@ def load_profile(name: str, directory: Path | None = None) -> Profile:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         available = sorted(p.stem for p in base.glob("*.toml")) if base.is_dir() else []
-        raise HyQuantError(
+        raise VllmQuantError(
             f"calibration profile {name!r} not found in {base}; available: {', '.join(available) or 'none'}"
         ) from None
     except tomllib.TOMLDecodeError as exc:
-        raise HyQuantError(f"{path}: invalid TOML: {exc}") from None
+        raise VllmQuantError(f"{path}: invalid TOML: {exc}") from None
 
     where = f"calibration/profiles/{path.name}"
     unknown = set(raw) - _PROFILE_KEYS
     if unknown:
-        raise HyQuantError(f"{where}: unknown key(s) {sorted(unknown)}")
+        raise VllmQuantError(f"{where}: unknown key(s) {sorted(unknown)}")
 
     pairs = parse_pairs(raw.get("pairs"), where)
     if not pairs:
-        raise HyQuantError(f"{where}: at least one [[pairs]] entry is required")
+        raise VllmQuantError(f"{where}: at least one [[pairs]] entry is required")
 
     return Profile(
         name=name,
@@ -426,12 +426,12 @@ def load_pair_rows(spec: CalibrationSpec) -> list[PairRow]:
         try:
             split = load_dataset(str(spec.dataset), pair.config, split=spec.split, revision=spec.revision)
         except Exception as exc:  # noqa: BLE001 - surfaced as one readable error
-            raise HyQuantError(
+            raise VllmQuantError(
                 f"{spec.dataset}: could not load config {pair.config!r} "
                 f"(split {spec.split!r}): {type(exc).__name__}: {exc}"
             ) from exc
         if "translation" not in split.column_names:
-            raise HyQuantError(
+            raise VllmQuantError(
                 f"{spec.dataset}/{pair.config}: expected a 'translation' column for [[pairs]], "
                 f"got {split.column_names}"
             )
@@ -460,7 +460,7 @@ def load_pair_rows(spec: CalibrationSpec) -> list[PairRow]:
             if taken == len(slots):
                 break
         if taken < len(slots):
-            raise HyQuantError(
+            raise VllmQuantError(
                 f"{spec.dataset}/{pair.config}: only {taken} usable rows among {len(candidates)} sampled "
                 f"from split {spec.split!r} ({len(split)} rows), {len(slots)} needed; "
                 f"too many rows of this config are blank, untranslated or repeated - drop the pair"
@@ -517,7 +517,7 @@ def _load_text_rows(spec: CalibrationSpec, tokenizer) -> tuple[list[str], bool]:
             texts.append(_close_turn(tokenizer, text) if finished else text)
         return texts, True
     if spec.text_column not in dataset.column_names:
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{spec.source}: no {spec.text_column!r} or 'messages' column "
             f"({dataset.column_names}); set [calibration] text_column to the column holding raw text"
         )
@@ -607,7 +607,7 @@ def build(spec: CalibrationSpec, tokenizer) -> CalibrationSet:
     else:
         texts, templated = _load_text_rows(spec, tokenizer)
     if not texts:
-        raise HyQuantError(f"{spec.source}: produced no calibration rows")
+        raise VllmQuantError(f"{spec.source}: produced no calibration rows")
 
     encoded = tokenizer(texts, add_special_tokens=not templated)["input_ids"]
     truncated = sum(len(ids) > spec.max_seq_length for ids in encoded)

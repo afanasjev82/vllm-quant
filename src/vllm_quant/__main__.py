@@ -1,4 +1,4 @@
-from hy_quant.cli import main
+from vllm_quant.cli import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

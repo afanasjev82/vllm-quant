@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from .errors import HyQuantError
+from .errors import VllmQuantError
 
 
 @dataclass(frozen=True)
@@ -86,7 +86,7 @@ def resolve_scheme(name: str) -> Scheme:
         return _BY_NAME[name.strip().lower()]
     except KeyError:
         known = ", ".join(sorted(_BY_NAME))
-        raise HyQuantError(
+        raise VllmQuantError(
             f"unknown scheme {name!r}; known schemes and aliases: {known}"
         ) from None
 
@@ -94,7 +94,7 @@ def resolve_scheme(name: str) -> Scheme:
 def build_modifier(scheme: Scheme, ignore: Sequence[str], gptq=None):
     """Instantiate the llm-compressor modifier for ``scheme``.
 
-    Imports are intentionally local: ``hy-quant list``, ``hy-quant card`` and
+    Imports are intentionally local: ``vllm-quant list``, ``vllm-quant card`` and
     ``convert --dry-run`` must stay fast and work on machines without CUDA.
     """
     from llmcompressor.modifiers.quantization import GPTQModifier, QuantizationModifier
@@ -106,7 +106,7 @@ def build_modifier(scheme: Scheme, ignore: Sequence[str], gptq=None):
     try:
         modifier_cls = modifiers[scheme.modifier]
     except KeyError:  # pragma: no cover - guards against a half-added scheme
-        raise HyQuantError(
+        raise VllmQuantError(
             f"scheme {scheme.name!r} names an unknown modifier {scheme.modifier!r}"
         ) from None
 

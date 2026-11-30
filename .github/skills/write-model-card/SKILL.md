@@ -1,15 +1,15 @@
 ---
 name: write-model-card
-description: Write or update the Hugging Face model card for a hy-quant catalog entry (catalog/<slug>/<scheme>.md), the README that ships with a converted checkpoint. Use when a card is missing, a new scheme was added, a deployment command must be corrected, or the user asks to "write/fix the model card" or "the readme".
+description: Write or update the Hugging Face model card for a vllm-quant catalog entry (catalog/<slug>/<scheme>.md), the README that ships with a converted checkpoint. Use when a card is missing, a new scheme was added, a deployment command must be corrected, or the user asks to "write/fix the model card" or "the readme".
 ---
 
 # Write a model card
 
 A card is a Markdown template living next to its recipe:
-`catalog/<slug>/<scheme>.md`. `hy-quant convert` renders it with the recipe's
+`catalog/<slug>/<scheme>.md`. `vllm-quant convert` renders it with the recipe's
 facts into `models/<Output-Name>/README.md`, which is what gets uploaded to the
 Hub. Never hand-write the README in `models/` — it is git-ignored and is
-overwritten on the next convert or `hy-quant card --write`.
+overwritten on the next convert or `vllm-quant card --write`.
 
 ```
 card template (prose + ${placeholders})   +   recipe facts   ->   README.md
@@ -30,7 +30,7 @@ card template (prose + ${placeholders})   +   recipe facts   ->   README.md
 | `${calibration.num_samples}` `${calibration.max_seq_length}` | calibration settings |
 | `${card.repo}` `${card.author}` `${card.tags}` | Hub repo id, author, YAML tag block (already indented) |
 | `${output.name}` `${output.dir}` | output directory name / path |
-| `${command}` | the `hy-quant convert ...` command that reproduces the output |
+| `${command}` | the `vllm-quant convert ...` command that reproduces the output |
 
 Resolution rules: only `${lowercase.dotted}` is substituted. `${UPPER_CASE}`,
 bare `$`, `${var}` placeholders inside prompts, and JSON braces pass through
@@ -82,8 +82,8 @@ Required sections, in this order:
 ## Verify
 
 ```bash
-uv run hy-quant card <slug> -s <scheme>          # prints the rendered card
-uv run hy-quant card <slug> -s <scheme> --write  # writes it next to the weights
+uv run vllm-quant card <slug> -s <scheme>          # prints the rendered card
+uv run vllm-quant card <slug> -s <scheme> --write  # writes it next to the weights
 ```
 
 Check, in the rendered text:
@@ -96,4 +96,4 @@ Check, in the rendered text:
 ## Done means
 
 - `catalog/<slug>/<scheme>.md` is committed with the recipe it belongs to.
-- `hy-quant card ... --write` regenerates the same content without errors.
+- `vllm-quant card ... --write` regenerates the same content without errors.

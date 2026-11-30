@@ -5,7 +5,7 @@ lines, and pulling in python-dotenv to parse them would be more moving parts tha
 the feature is worth.
 
 Precedence rule: variables that are already set in the environment always win, so
-``HF_TOKEN=... hy-quant upload`` overrides the file. Nothing is exported to child
+``HF_TOKEN=... vllm-quant upload`` overrides the file. Nothing is exported to child
 processes.
 """
 

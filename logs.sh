@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Show or follow the log of a hy-quant job started with ./start.sh.
+# Show or follow the log of a vllm-quant job started with ./start.sh.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 

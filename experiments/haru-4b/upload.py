@@ -1,6 +1,6 @@
 """Upload the two Haru builds to the Hub and verify the remote files against the local ones.
 
-    .venv/bin/python experiments/haru-4b/upload.py   (from the hy-quant root; token from .env)
+    .venv/bin/python experiments/haru-4b/upload.py   (from the vllm-quant root; token from .env)
 """
 
 import hashlib
@@ -9,8 +9,8 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 
-from hy_quant import env
-from hy_quant.publish import resolve_token
+from vllm_quant import env
+from vllm_quant.publish import resolve_token
 
 HARU_DIR = Path(os.environ.get("HARU_DIR", Path(__file__).resolve().parents[2] / "models" / "haru-4b"))
 S = HARU_DIR / "work"

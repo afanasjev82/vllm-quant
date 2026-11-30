@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Run one vllm-quant command in a throwaway container, in the foreground. See ./vq --help.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+source docker/lib.sh
+
+usage() {
+  cat <<'EOF'
+usage: ./vq [--cpu] [--force] <vllm-quant args...>   e.g. ./vq list, ./vq convert hy-mt3-7b -s w4a16
+       ./vq [--cpu] --exec <command...>           any command, e.g. ./vq --exec python -m unittest discover -s tests
+       ./vq [--cpu] --shell                       interactive shell in the container
+
+  --cpu    no GPU in the container (also VQ_CPU=1); enough for list, schemes, calibration, card, --dry-run
+  --force  skip the memory / vLLM preflight of convert (must come before the vllm-quant command;
+           `convert ... --force` after it is vllm-quant's own "re-quantize")
+
+The exit code is vllm-quant's. Outputs go to ./models, caches to ./.cache, downloads to $VQ_HF_HOME
+(default: HF_HOME from the environment or .env, else ~/.cache/huggingface). Only upload/publish
+get the token (environment or .env), as a read-only file, never in the container's environment.
+For long jobs prefer ./start.sh (detached, logged).
+EOF
+}
+
+mode=run force=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cpu) export VQ_CPU=1; shift ;;
+    --force) force=1; shift ;;
+    --exec) mode=exec; shift; [ $# -gt 0 ] || die "--exec needs a command"; break ;;
+    --shell) mode=shell; shift; break ;;
+    -h|--help) usage; echo; mode=help; break ;;
+    *) break ;;
+  esac
+done
+
+extra=() VQ_CMD= VQ_SECRET_DIR=
+case $mode in
+  run)   [ $# -gt 0 ] || { usage >&2; exit 2; }; vq_parse_args "$@"; set -- vllm-quant "$@" ;;
+  help)  export VQ_CPU=1; set -- vllm-quant --help ;;   # help needs no GPU
+  shell) set -- bash ;;
+esac
+
+trap '[ -z "$VQ_SECRET_DIR" ] || rm -rf -- "$VQ_SECRET_DIR"' EXIT
+vq_init
+vq_prepare_dirs
+if vq_is_real_convert; then
+  vq_preflight_convert "$force" "${VQ_REST[@]}"
+  extra+=(-e VQ_WATCHDOG_GIB=6)
+elif [ "$VQ_CMD" = upload ] || [ "$VQ_CMD" = publish ]; then
+  vq_load_token
+  extra+=("${VQ_TOKEN_ARGS[@]}")
+fi
+
+vq_ensure_image
+vq_compose --progress quiet run --rm --label vllm-quant.kind=vq "${extra[@]}" vllm-quant "$@"

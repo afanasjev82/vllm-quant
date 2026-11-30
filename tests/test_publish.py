@@ -1,4 +1,4 @@
-"""Network-free tests for the Hub comparison used by ``hy-quant upload``."""
+"""Network-free tests for the Hub comparison used by ``vllm-quant upload``."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from unittest import mock
 
 from huggingface_hub.errors import RepositoryNotFoundError, RevisionNotFoundError
 
-from hy_quant import publish
-from hy_quant.errors import HyQuantError
-from hy_quant.recipes import find_recipe
-from hy_quant.report import Reporter
+from vllm_quant import publish
+from vllm_quant.errors import VllmQuantError
+from vllm_quant.recipes import find_recipe
+from vllm_quant.report import Reporter
 
 CATALOG = Path(__file__).resolve().parent.parent / "catalog"
 
@@ -51,7 +51,7 @@ class RemoteEntriesTests(unittest.TestCase):
 
 
 class PublishErrorTests(unittest.TestCase):
-    """Problems on the Hub side end as a HyQuantError (one line), never as a traceback."""
+    """Problems on the Hub side end as a VllmQuantError (one line), never as a traceback."""
 
     def setUp(self):
         self.recipe = find_recipe("hy-mt3-7b", CATALOG)
@@ -77,12 +77,12 @@ class PublishErrorTests(unittest.TestCase):
 
     def test_missing_branch_is_a_clean_error(self):
         api = LazyApi(error=RevisionNotFoundError("404", response=mock.MagicMock()))
-        with self.assertRaisesRegex(HyQuantError, "has no branch 'exp1'"):
+        with self.assertRaisesRegex(VllmQuantError, "has no branch 'exp1'"):
             self.publish(api, revision="exp1")
 
     def test_pull_request_against_a_branch_is_refused_before_any_hub_call(self):
         api = mock.Mock()
-        with self.assertRaisesRegex(HyQuantError, "--create-pr"):
+        with self.assertRaisesRegex(VllmQuantError, "--create-pr"):
             self.publish(api, revision="exp1", create_pr=True)
         api.whoami.assert_not_called()
 

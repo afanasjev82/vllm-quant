@@ -1,6 +1,6 @@
 """THROWAWAY spike: Haru-4B -> FP8 (W8A8, dynamic per-token activations, data-free) in Haru's layout.
 
-Run with the hy-quant venv (llm-compressor 0.15.0, transformers 5.21.0):
+Run with the vllm-quant venv (llm-compressor 0.15.0, transformers 5.21.0):
     python prep_w4a16.py <haru snapshot dir> <work dir>
 
 1. extract: lm.* -> a plain Qwen3_5ForCausalLM checkpoint (model.* keys, tied lm_head)

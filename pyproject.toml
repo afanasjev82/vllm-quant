@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "hy-quant"
+name = "vllm-quant"
 version = "0.1.0"
-description = "Recipe-driven llm-compressor wrapper for quantizing Hunyuan Hy-MT translation models (W4A16 / NVFP4)"
+description = "Recipe-driven llm-compressor wrapper that turns Hugging Face models into quantized compressed-tensors checkpoints for vLLM (W4A16, NVFP4)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
@@ -27,10 +27,10 @@ dependencies = [
 vision = ["torchvision>=0.20"]
 
 [project.scripts]
-hy-quant = "hy_quant.cli:main"
+vllm-quant = "vllm_quant.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/hy_quant"]
+packages = ["src/vllm_quant"]
 
 [tool.uv]
 package = true

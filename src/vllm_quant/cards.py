@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .errors import HyQuantError
+from .errors import VllmQuantError
 from .recipes import Recipe, card_template_path
 from .schemes import Scheme
 
@@ -34,7 +34,7 @@ def build_context(recipe: Recipe, scheme: Scheme, models_root: Path) -> dict[str
     calibration = recipe.calibration
     card = recipe.card_for(scheme)
     if card is None:
-        raise HyQuantError(f"{recipe.slug}: no [cards.{scheme.name}] section")
+        raise VllmQuantError(f"{recipe.slug}: no [cards.{scheme.name}] section")
 
     if model.active_params:
         size = f"{model.params} ({model.active_params})"
@@ -69,7 +69,7 @@ def build_context(recipe: Recipe, scheme: Scheme, models_root: Path) -> dict[str
         "card.tags": tags,
         "output.name": output_dir.name,
         "output.dir": str(output_dir),
-        "command": f"hy-quant convert {recipe.slug} --scheme {scheme.name}",
+        "command": f"vllm-quant convert {recipe.slug} --scheme {scheme.name}",
     }
 
 
@@ -80,7 +80,7 @@ def render(recipe: Recipe, scheme: Scheme, *, models_root: Path) -> str:
         template_text = template_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         siblings = sorted(path.name for path in recipe.entry_dir.glob("*.md"))
-        raise HyQuantError(
+        raise VllmQuantError(
             f"card template not found: {template_path}\n"
             f"available templates in {recipe.entry_dir}: {', '.join(siblings) or 'none'}\n"
             f"create it, or point [cards.{scheme.name}] template at an existing file"
@@ -91,12 +91,12 @@ def render(recipe: Recipe, scheme: Scheme, *, models_root: Path) -> str:
 
     unknown = sorted({match.group(1) for match in _PLACEHOLDER.finditer(rendered)})
     if unknown:
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{template_path.name}: unknown placeholder(s) {unknown}; "
             f"available keys: {', '.join(sorted(context))}"
         )
     if not rendered.lstrip().startswith(("---", "#")):
-        raise HyQuantError(f"{template_path.name}: template does not start with Markdown front matter or a heading")
+        raise VllmQuantError(f"{template_path.name}: template does not start with Markdown front matter or a heading")
     return rendered
 
 

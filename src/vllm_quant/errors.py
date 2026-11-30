@@ -3,5 +3,5 @@
 from __future__ import annotations
 
 
-class HyQuantError(RuntimeError):
+class VllmQuantError(RuntimeError):
     """A user-facing failure: bad recipe, unsupported hardware, missing inputs."""

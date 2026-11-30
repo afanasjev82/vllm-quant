@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# hy-quant in a container: the host needs only Docker + the NVIDIA container toolkit.
-# Build through ./build.sh (or any ./hq / ./start.sh call, which builds on first use).
+# vllm-quant in a container: the host needs only Docker + the NVIDIA container toolkit.
+# Build through ./build.sh (or any ./vq / ./start.sh call, which builds on first use).
 
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.12.21@sha256:a7aed3216253ee804de3e2d8afa5073baa1a177335345d43845cd4165e43b711
@@ -21,8 +21,8 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 # A real passwd entry: getpass.getuser() (torch inductor, triton) fails without one.
 ARG UID=1000
 ARG GID=1000
-RUN groupadd --gid "${GID}" hyq \
- && useradd --uid "${UID}" --gid "${GID}" --create-home --shell /bin/bash hyq \
+RUN groupadd --gid "${GID}" vq \
+ && useradd --uid "${UID}" --gid "${GID}" --create-home --shell /bin/bash vq \
  && mkdir -p /cache /hf \
  && chown "${UID}:${GID}" /cache /hf
 
@@ -50,32 +50,32 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENV PATH=/app/.venv/bin:${PATH} \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HOME=/home/hyq \
+    HOME=/home/vq \
     HF_HOME=/hf \
     XDG_CACHE_HOME=/cache/xdg \
     TRITON_CACHE_DIR=/cache/triton \
     TORCHINDUCTOR_CACHE_DIR=/cache/inductor \
     TOKENIZERS_PARALLELISM=false \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility \
-    HY_QUANT_MODELS=/app/models \
-    HY_QUANT_CATALOG=/app/catalog \
-    HY_QUANT_CALIBRATION=/app/calibration/profiles
+    VLLM_QUANT_MODELS=/app/models \
+    VLLM_QUANT_CATALOG=/app/catalog \
+    VLLM_QUANT_CALIBRATION=/app/calibration/profiles
 
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
-USER hyq
+USER vq
 
 # CPU-only smoke test at build time: no GPU is attached while building.
-RUN python -c "import torch, transformers, llmcompressor, hy_quant; \
+RUN python -c "import torch, transformers, llmcompressor, vllm_quant; \
 print('torch', torch.__version__, 'cuda', torch.version.cuda, '| transformers', transformers.__version__, \
-'| llmcompressor', llmcompressor.__version__, '| hy_quant', hy_quant.__version__)"
+'| llmcompressor', llmcompressor.__version__, '| vllm_quant', vllm_quant.__version__)"
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
-CMD ["hy-quant", "--help"]
+CMD ["vllm-quant", "--help"]
 
 # Last, so a new commit only rebuilds this metadata layer.
 ARG GIT_DESCRIBE=unknown
 ARG SOURCE_HASH=unknown
-LABEL org.opencontainers.image.title="hy-quant" \
+LABEL org.opencontainers.image.title="vllm-quant" \
       org.opencontainers.image.revision="${GIT_DESCRIBE}" \
-      hy-quant.source-hash="${SOURCE_HASH}"
+      vllm-quant.source-hash="${SOURCE_HASH}"

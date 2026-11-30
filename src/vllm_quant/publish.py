@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import cards
 from .env import redact
-from .errors import HyQuantError
+from .errors import VllmQuantError
 from .quantize import calibration_is_current, looks_converted
 from .recipes import Recipe
 from .report import Reporter, format_bytes
@@ -75,7 +75,7 @@ def resolve_repo_id(recipe: Recipe, scheme: Scheme, repo: str | None, namespace:
     card = recipe.card_for(scheme)
     explicit = repo or (card.repo if card else None)
     if not explicit:
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{recipe.slug}: no [cards.{scheme.name}] section, so there is no default repository; "
             f"pass --repo <namespace>/<name>"
         )
@@ -83,7 +83,7 @@ def resolve_repo_id(recipe: Recipe, scheme: Scheme, repo: str | None, namespace:
     if namespace:
         explicit = f"{namespace}/{explicit.split('/')[-1]}"
     if explicit.count("/") != 1 or not all(explicit.split("/")):
-        raise HyQuantError(f"invalid repository id {explicit!r}; expected 'namespace/name'")
+        raise VllmQuantError(f"invalid repository id {explicit!r}; expected 'namespace/name'")
     return explicit
 
 
@@ -175,27 +175,27 @@ def publish(
 
     if create_pr and revision not in (None, "main"):
         # huggingface_hub refuses this combination only at push time, after the hashing and create_repo.
-        raise HyQuantError("--create-pr always targets the default branch; drop --revision")
+        raise VllmQuantError("--create-pr always targets the default branch; drop --revision")
     if not output_dir.is_dir():
-        raise HyQuantError(f"{output_dir} does not exist; run `hy-quant convert {recipe.slug} -s {scheme.name}` first")
+        raise VllmQuantError(f"{output_dir} does not exist; run `vllm-quant convert {recipe.slug} -s {scheme.name}` first")
     if not looks_converted(output_dir):
-        raise HyQuantError(f"{output_dir} has no model.safetensors; it is not a finished conversion")
+        raise VllmQuantError(f"{output_dir} has no model.safetensors; it is not a finished conversion")
 
     readme = output_dir / "README.md"
     if not readme.is_file() and card is not None and not dry_run:
         # The card is rendered from the recipe, so it is only truthful for weights
         # that were calibrated the way the recipe says now.
         if not calibration_is_current(recipe, output_dir):
-            raise HyQuantError(
+            raise VllmQuantError(
                 f"{output_dir.name} has no README.md and its weights do not match the current calibration "
-                f"recipe, so a card cannot be rendered for it; run `hy-quant convert {recipe.slug} "
+                f"recipe, so a card cannot be rendered for it; run `vllm-quant convert {recipe.slug} "
                 f"-s {scheme.name} --force` first"
             )
         cards.write_card(recipe, scheme, readme, models_root=models_root)
 
     files = uploadable_files(output_dir)
     if not files:
-        raise HyQuantError(f"{output_dir} is empty")
+        raise VllmQuantError(f"{output_dir} is empty")
     total_bytes = sum(path.stat().st_size for path in files)
     local: dict[str, Path] = {path.relative_to(output_dir).as_posix(): path for path in files}
 
@@ -218,11 +218,11 @@ def publish(
         )
 
     if not resolved:
-        raise HyQuantError(
+        raise VllmQuantError(
             "no Hugging Face token found. Create a write token at "
             "https://huggingface.co/settings/tokens, then either:\n"
             "  cp .env.example .env    # and put it in HF_TOKEN=...\n"
-            "  or export HF_TOKEN=hf_... before running `hy-quant upload`"
+            "  or export HF_TOKEN=hf_... before running `vllm-quant upload`"
         )
 
     from huggingface_hub import HfApi
@@ -232,17 +232,17 @@ def publish(
     try:
         identity = api.whoami()
     except HfHubHTTPError as exc:
-        raise HyQuantError(f"the Hugging Face token was rejected: {exc}") from exc
+        raise VllmQuantError(f"the Hugging Face token was rejected: {exc}") from exc
     reporter.step("auth", identity.get("name", "unknown"), f"token {redact(resolved)}", "\033[36m")
 
     try:
         remote = _remote_entries(api, repo_id, revision)
     except RevisionNotFoundError as exc:
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{repo_id} has no branch {revision!r}; create it on the Hub first, or drop --revision to push to main"
         ) from exc
     except HfHubHTTPError as exc:
-        raise HyQuantError(f"could not list {repo_id} on the Hub: {exc}") from exc
+        raise VllmQuantError(f"could not list {repo_id} on the Hub: {exc}") from exc
 
     def differs(path: str) -> bool:
         remote_size, remote_hash = remote[path]  # caller checked the path exists
@@ -256,7 +256,7 @@ def publish(
         reporter.line()
         reporter.done(
             f"{repo_id} already matches {output_dir.name} - nothing to upload",
-            [("keep", f"hy-quant upload {recipe.slug} -s {scheme.name} --force  (re-upload anyway)")],
+            [("keep", f"vllm-quant upload {recipe.slug} -s {scheme.name} --force  (re-upload anyway)")],
         )
         return PublishResult(
             recipe.slug,
@@ -292,7 +292,7 @@ def publish(
             token=resolved,
         )
     except HfHubHTTPError as exc:
-        raise HyQuantError(f"upload to {repo_id} failed: {exc}") from exc
+        raise VllmQuantError(f"upload to {repo_id} failed: {exc}") from exc
 
     commit_url = getattr(commit, "commit_url", None)
     extra = [("commit", commit_url or "(no new commit)")]

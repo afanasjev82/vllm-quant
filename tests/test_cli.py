@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from hy_quant.cli import build_parser
+from vllm_quant.cli import build_parser
 
 
 class NoColorTests(unittest.TestCase):

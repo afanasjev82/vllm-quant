@@ -14,7 +14,7 @@
 # nearly every decode step happens in that assistant turn; rows that stop at the
 # prompt leave it uncalibrated.
 #
-# How rows are chosen (src/hy_quant/calibration.py): sampled with a fixed seed
+# How rows are chosen (src/vllm_quant/calibration.py): sampled with a fixed seed
 # across the whole split (the head of several configs is one-line dialogue); within
 # a language pair each sentence is used once and in one direction only. Rows that are not a translation
 # request are skipped: a blank side, a "translation" identical to its source, a
@@ -27,7 +27,7 @@
 # 30B-A3B (longer template); the rest is split evenly between source text and
 # translation, ~12 tokens median per side. `concatenate_data` packs whole rows
 # into max_seq_length blocks (198 and 223 sequences), so calibration is ~200
-# forward passes instead of 6144. Check any change with `hy-quant calibration <slug>`,
+# forward passes instead of 6144. Check any change with `vllm-quant calibration <slug>`,
 # which also prints a sha256 of the rendered rows.
 #
 # Coverage: 12 configs = 24 directions, spanning Germanic/Romance/Slavic/Turkic

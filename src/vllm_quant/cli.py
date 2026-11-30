@@ -1,14 +1,14 @@
-"""``hy-quant`` command line interface.
+"""``vllm-quant`` command line interface.
 
-    hy-quant list                              # catalog x scheme matrix and status
-    hy-quant schemes                           # quantization schemes and hardware needs
-    hy-quant convert hy-mt3-30b-a3b            # every scheme declared by that model
-    hy-quant convert hy-mt3-30b-a3b -s nvfp4   # one scheme
-    hy-quant convert --all --dry-run           # preview everything
-    hy-quant upload hy-mt3-30b-a3b -s nvfp4    # push a converted checkpoint to the Hub
-    hy-quant card hy-mt3-30b-a3b -s nvfp4      # print a model card without converting
-    hy-quant calibration hy-mt3-7b             # describe the calibration set (no GPU)
-    hy-quant new my-model --model-id org/repo  # scaffold a catalog entry
+    vllm-quant list                              # catalog x scheme matrix and status
+    vllm-quant schemes                           # quantization schemes and hardware needs
+    vllm-quant convert hy-mt3-30b-a3b            # every scheme declared by that model
+    vllm-quant convert hy-mt3-30b-a3b -s nvfp4   # one scheme
+    vllm-quant convert --all --dry-run           # preview everything
+    vllm-quant upload hy-mt3-30b-a3b -s nvfp4    # push a converted checkpoint to the Hub
+    vllm-quant card hy-mt3-30b-a3b -s nvfp4      # print a model card without converting
+    vllm-quant calibration hy-mt3-7b             # describe the calibration set (no GPU)
+    vllm-quant new my-model --model-id org/repo  # scaffold a catalog entry
 """
 
 from __future__ import annotations
@@ -19,23 +19,23 @@ import sys
 from pathlib import Path
 
 from . import __version__, cards, env, paths, publish, quantize
-from .errors import HyQuantError
+from .errors import VllmQuantError
 from .recipes import RECIPE_FILENAME, Recipe, find_recipe, load_recipes, load_recipe
 from .report import Reporter, format_bytes
 from .schemes import SCHEMES, Scheme, resolve_scheme
 
 EPILOG = """\
 examples:
-  hy-quant list
-  hy-quant convert hy-mt3-7b --scheme w4a16
-  hy-quant convert hy-mt3-30b-a3b --scheme w4a16 nvfp4
-  hy-quant convert --all --dry-run
-  hy-quant convert hy-mt3-7b --force
-  hy-quant calibration hy-mt3-7b
-  hy-quant upload hy-mt3-30b-a3b --scheme nvfp4 --dry-run
-  hy-quant upload --all --private
-  hy-quant card hy-mt3-30b-a3b --scheme nvfp4 --write
-  hy-quant new my-model --model-id acme/My-Model --schemes w4a16 nvfp4
+  vllm-quant list
+  vllm-quant convert hy-mt3-7b --scheme w4a16
+  vllm-quant convert hy-mt3-30b-a3b --scheme w4a16 nvfp4
+  vllm-quant convert --all --dry-run
+  vllm-quant convert hy-mt3-7b --force
+  vllm-quant calibration hy-mt3-7b
+  vllm-quant upload hy-mt3-30b-a3b --scheme nvfp4 --dry-run
+  vllm-quant upload --all --private
+  vllm-quant card hy-mt3-30b-a3b --scheme nvfp4 --write
+  vllm-quant new my-model --model-id acme/My-Model --schemes w4a16 nvfp4
 
 the catalog (one directory per base model) is committed; converted checkpoints
 land in models/ and are git-ignored. HF_TOKEN is read from the environment or
@@ -69,7 +69,7 @@ def _common(model_arg: str) -> argparse.ArgumentParser:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hy-quant",
+        prog="vllm-quant",
         description=(
             "Recipe-driven llm-compressor wrapper: quantize a model to W4A16/NVFP4 "
             "compressed-tensors for vLLM, and publish it to the Hugging Face Hub."
@@ -208,11 +208,11 @@ def _models_root(args: argparse.Namespace) -> Path:
 
 def _select_models(args: argparse.Namespace) -> list[Recipe]:
     if args.all and args.models:
-        raise HyQuantError("pass either model names or --all, not both")
+        raise VllmQuantError("pass either model names or --all, not both")
     if args.all:
         return load_recipes(args.catalog_dir)
     if not args.models:
-        raise HyQuantError("no model given; pass a catalog slug, a recipe.toml path, or --all")
+        raise VllmQuantError("no model given; pass a catalog slug, a recipe.toml path, or --all")
     return [find_recipe(name, args.catalog_dir) for name in args.models]
 
 
@@ -223,7 +223,7 @@ def _select_schemes(recipe: Recipe, requested: list[str] | None) -> list[Scheme]
     missing = [scheme.name for scheme in schemes if scheme not in recipe.schemes]
     if missing:
         declared = ", ".join(scheme.name for scheme in recipe.schemes)
-        raise HyQuantError(
+        raise VllmQuantError(
             f"{recipe.slug} does not declare scheme(s) {missing}; it supports: {declared}. "
             f"Add the scheme to 'schemes = [...]' (and a [cards.<scheme>] section with a template) to enable it."
         )
@@ -332,7 +332,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
                 verbose=args.verbose,
                 reporter=reporter,
             )
-        except HyQuantError as exc:
+        except VllmQuantError as exc:
             failures += 1
             reporter.line()
             reporter.step("error", str(exc), tag_color="\033[31m")
@@ -351,7 +351,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
     namespace = args.namespace or os.environ.get("HF_NAMESPACE") or None
 
     if args.repo and len(pairs) > 1:
-        raise HyQuantError("--repo targets a single output; use --namespace to retarget several")
+        raise VllmQuantError("--repo targets a single output; use --namespace to retarget several")
 
     failures = 0
     for recipe, scheme in pairs:
@@ -362,7 +362,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
                 continue
             failures += 1
             reporter.step("error", f"{output_dir.name}: not converted yet", tag_color="\033[31m")
-            reporter.step("hint", f"hy-quant convert {recipe.slug} -s {scheme.name}", tag_color="\033[36m")
+            reporter.step("hint", f"vllm-quant convert {recipe.slug} -s {scheme.name}", tag_color="\033[36m")
             continue
         try:
             publish.publish(
@@ -379,7 +379,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
                 dry_run=args.dry_run,
                 reporter=reporter,
             )
-        except HyQuantError as exc:
+        except VllmQuantError as exc:
             failures += 1
             reporter.line()
             reporter.step("error", str(exc), tag_color="\033[31m")
@@ -395,7 +395,7 @@ def cmd_card(args: argparse.Namespace) -> int:
     models_root = _models_root(args)
     pairs = _pairs(args)
     if args.output and len(pairs) > 1:
-        raise HyQuantError("--output takes a single card; use --write to place each card in its output directory")
+        raise VllmQuantError("--output takes a single card; use --write to place each card in its output directory")
 
     skipped = 0
     for recipe, scheme in pairs:
@@ -474,14 +474,14 @@ def cmd_new(args: argparse.Namespace) -> int:
     catalog = (args.catalog_dir or paths.catalog_dir()).resolve()
     entry = catalog / args.slug
     if entry.exists() and not args.force:
-        raise HyQuantError(f"{entry} already exists; pass --force to overwrite")
+        raise VllmQuantError(f"{entry} already exists; pass --force to overwrite")
 
     schemes = [resolve_scheme(name) for name in args.schemes]
     model_name = args.name or args.model_id.split("/")[-1]
     family = args.family or args.slug.split("-")[0]
 
     lines = [
-        "# Scaffolded by `hy-quant new`. Fill in TODO values before converting.",
+        "# Scaffolded by `vllm-quant new`. Fill in TODO values before converting.",
         f'schemes = [{", ".join(f'"{scheme.name}"' for scheme in schemes)}]',
         "",
         "[model]",
@@ -534,8 +534,8 @@ def cmd_new(args: argparse.Namespace) -> int:
     )
     reporter.line()
     reporter.step("next", "fill in the TODOs, then:", tag_color="\033[36m")
-    reporter.step("", f"hy-quant convert {args.slug} --dry-run", "")
-    reporter.step("", f"hy-quant card {args.slug} -s {schemes[0].name}", "")
+    reporter.step("", f"vllm-quant convert {args.slug} --dry-run", "")
+    reporter.step("", f"vllm-quant card {args.slug} -s {schemes[0].name}", "")
     return 0
 
 
@@ -550,11 +550,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         env.load_dotenv(args.env_file)
         return args.handler(args)
-    except HyQuantError as exc:
-        print(f"hy-quant: error: {exc}", file=sys.stderr)
+    except VllmQuantError as exc:
+        print(f"vllm-quant: error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("hy-quant: interrupted", file=sys.stderr)
+        print("vllm-quant: interrupted", file=sys.stderr)
         return 130
 
 

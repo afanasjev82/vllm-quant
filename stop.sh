@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop hy-quant job containers gracefully (SIGINT, then up to 120 s to finish), or prune exited ones.
+# Stop vllm-quant job containers gracefully (SIGINT, then up to 120 s to finish), or prune exited ones.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 source docker/lib.sh
@@ -7,11 +7,11 @@ source docker/lib.sh
 usage() {
   cat <<'USAGE'
 usage: ./stop.sh               stop the only running ./start.sh job
-       ./stop.sh NAME...       stop these containers (./start.sh jobs or foreground ./hq ones)
-       ./stop.sh --all         stop every running hy-quant container
-       ./stop.sh --prune       only remove exited hy-quant containers (logs in ./logs stay);
+       ./stop.sh NAME...       stop these containers (./start.sh jobs or foreground ./vq ones)
+       ./stop.sh --all         stop every running vllm-quant container
+       ./stop.sh --prune       only remove exited vllm-quant containers (logs in ./logs stay);
                                combine with NAME or --all to stop and prune
-Only containers of the compose project "hy-quant" are touched.
+Only containers of the compose project "vllm-quant" are touched.
 USAGE
 }
 
@@ -27,40 +27,40 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-running=($(hyq_jobs))
+running=($(vq_jobs))
 if [ "$all" = 1 ]; then
   names=("${running[@]}")
 elif [ ${#names[@]} -eq 0 ] && [ "$prune" = 0 ]; then
-  started=($(hyq_jobs --filter label=hy-quant.kind=job))
+  started=($(vq_jobs --filter label=vllm-quant.kind=job))
   if [ ${#started[@]} -gt 1 ]; then
     printf 'several jobs are running; name one or use --all:\n'; printf '  %s\n' "${started[@]}"; exit 1
   fi
   names=("${started[@]}")
   if [ ${#names[@]} -eq 0 ]; then
     echo "no running ./start.sh job"
-    [ ${#running[@]} -eq 0 ] || printf '  (foreground ./hq container, stop with Ctrl+C or ./stop.sh NAME: %s)\n' "${running[@]}"
+    [ ${#running[@]} -eq 0 ] || printf '  (foreground ./vq container, stop with Ctrl+C or ./stop.sh NAME: %s)\n' "${running[@]}"
   fi
 fi
 
 for n in "${names[@]}"; do
-  [[ " ${running[*]} " == *" $n "* ]] || { echo "not a running hy-quant container: $n" >&2; continue; }
+  [[ " ${running[*]} " == *" $n "* ]] || { echo "not a running vllm-quant container: $n" >&2; continue; }
   echo "stopping $n (SIGINT, up to 120 s)..."
   docker stop --signal SIGINT --timeout 120 "$n" >/dev/null
-  # ./hq containers run with --rm and are gone by now; their exit code went to ./hq's terminal.
+  # ./vq containers run with --rm and are gone by now; their exit code went to ./vq's terminal.
   code="$(docker inspect --format 'exit code {{.State.ExitCode}}' "$n" 2>/dev/null)" \
-    || code='removed (foreground ./hq container; its exit code is in that terminal)'
+    || code='removed (foreground ./vq container; its exit code is in that terminal)'
   echo "  $code"
 done
-[ "$all" = 0 ] || [ ${#names[@]} -gt 0 ] || echo "no running hy-quant container"
+[ "$all" = 0 ] || [ ${#names[@]} -gt 0 ] || echo "no running vllm-quant container"
 
 if [ "$prune" = 1 ]; then
-  exited=($(docker ps -a --filter "label=com.docker.compose.project=$HYQ_PROJECT" --filter status=exited \
+  exited=($(docker ps -a --filter "label=com.docker.compose.project=$VQ_PROJECT" --filter status=exited \
     --filter status=created --format '{{.Names}}'))
   if [ ${#exited[@]} -gt 0 ]; then
     docker rm "${exited[@]}" >/dev/null
     printf 'removed %s\n' "${exited[@]}"
-    [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$HYQ_PROJECT")" ] \
-      || docker network rm "${HYQ_PROJECT}_default" >/dev/null 2>&1 || true
+    [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$VQ_PROJECT")" ] \
+      || docker network rm "${VQ_PROJECT}_default" >/dev/null 2>&1 || true
   else
     echo "nothing to prune"
   fi
