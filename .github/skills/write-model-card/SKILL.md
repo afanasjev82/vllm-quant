@@ -31,6 +31,8 @@ card template (prose + ${placeholders})   +   recipe facts   ->   README.md
 | `${card.repo}` `${card.author}` `${card.tags}` | Hub repo id, author, YAML tag block (already indented) |
 | `${output.name}` `${output.dir}` | output directory name / path |
 | `${command}` | the `vllm-quant convert ...` command that reproduces the output |
+| `${convert.args}` | the same command's arguments (`convert <slug> --scheme <scheme>`), for `./vq ${convert.args}` |
+| `${recipe.slug}` `${project.url}` | catalog slug, and the GitHub URL of this repo |
 
 Resolution rules: only `${lowercase.dotted}` is substituted. `${UPPER_CASE}`,
 bare `$`, `${var}` placeholders inside prompts, and JSON braces pass through
@@ -60,7 +62,7 @@ Required sections, in this order:
    for a specific GPU class, and the GPU class named in the heading. Real flags
    only: `--max-model-len`, `--gpu-memory-utilization`, `--kv-cache-dtype`,
    `--served-model-name=${model.family}-...`, `--trust-remote-code`.
-5. `## Reproduce` — the ${command} block.
+5. `## Reproduce` — a link to ${project.url}, then `git clone` + `./vq ${convert.args}` (Docker), and the native `uv run vllm-quant ...` alternative. Copy it from an existing card.
 6. `## License` — inherits from the base model.
 
 ## Rules

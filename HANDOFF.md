@@ -21,7 +21,7 @@ keeping for the next conversion.
 
 ## Published checkpoints
 
-| Repo | Hub commit | Quantization time | Notes |
+| Repo | Weights commit | Quantization time | Notes |
 |---|---|---|---|
 | `afanasjev/Hy-MT3-7B-NVFP4` | `1744207b` | 7 min | served by smartech-translate on the GB10 |
 | `afanasjev/Hy-MT3-7B-W4A16-Marlin` | `0b90b43f` | 18 min | |

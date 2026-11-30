@@ -196,6 +196,9 @@ LIMITS = """## Limitations
 
 REPRO = """## How it was made
 
+The scripts are in [`experiments/haru-4b`](https://github.com/afanasjev82/vllm-quant/tree/master/experiments/haru-4b)
+of [vllm-quant](https://github.com/afanasjev82/vllm-quant), with a README that walks through every step.
+
 Tools: llm-compressor 0.15.0, compressed-tensors, transformers 5.21, PyTorch; haru 0.1.1 for the session capture.
 
 1. **Extract** the `lm.*` tensors of the base model into a plain `Qwen3_5ForCausalLM` checkpoint (keys renamed

@@ -28,6 +28,9 @@ from .schemes import Scheme
 _PLACEHOLDER = re.compile(r"\$\{([a-z][a-z0-9_.]*)\}")
 
 
+PROJECT_URL = "https://github.com/afanasjev82/vllm-quant"
+"""Where the cards point readers who want to rebuild a checkpoint."""
+
 def build_context(recipe: Recipe, scheme: Scheme, models_root: Path) -> dict[str, str]:
     """Every placeholder a card template may use."""
     model = recipe.model
@@ -70,6 +73,9 @@ def build_context(recipe: Recipe, scheme: Scheme, models_root: Path) -> dict[str
         "output.name": output_dir.name,
         "output.dir": str(output_dir),
         "command": f"vllm-quant convert {recipe.slug} --scheme {scheme.name}",
+        "project.url": PROJECT_URL,
+        "recipe.slug": recipe.slug,
+        "convert.args": f"convert {recipe.slug} --scheme {scheme.name}",
     }
 
 
