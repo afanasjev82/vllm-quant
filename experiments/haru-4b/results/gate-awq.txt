@@ -1,4 +1,0 @@
-fp32:lm-bf16                 top1 0.9889  stream 0.9958  eop_pad 0.9994  kl 0.0028  latent 0.0884  spoken_ref 0.1968  spoken_cand 0.1962
-lm-gptq-safe-g128            top1 0.9779  stream 0.9954  eop_pad 0.9978  kl 0.0079  latent 0.1978  spoken_ref 0.1968  spoken_cand 0.1955
-lm-awq-rtn-g128              top1 0.7500  stream 0.8221  eop_pad 0.9712  kl 1.7990  latent 0.8237  spoken_ref 0.1968  spoken_cand 0.1276
-lm-awq-gptq-g128             top1 0.7639  stream 0.8334  eop_pad 0.9812  kl 1.2935  latent 0.7012  spoken_ref 0.1968  spoken_cand 0.1412

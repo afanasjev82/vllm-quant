@@ -29,10 +29,8 @@ generated from (`gate-results.json`, `live-<build>-s<seed>.json`).
   stream of fragments). Calibration must use the model's real inputs: `capture.py` records every
   `inputs_embeds` the bf16 PyTorch model receives during duplex sessions.
 - **Two layers carry most of the 4-bit error:** layer 0's linear attention and layer 31.
-- **AWQ fails, GPTQ is the choice.** With the same captured inputs and layer set, llm-compressor 0.15's
-  `AWQModifier` followed by RTN gave KL 1.80 and followed by GPTQ 1.29 (`results/gate-awq.txt`), worse
-  than plain RTN (1.02), while GPTQ alone gave 0.008. Not investigated; AWQ folds its scales into the
-  offset norms, which is a likely suspect.
+- **AWQ was tried and dropped.** llm-compressor 0.15's `AWQModifier` (with RTN or GPTQ after it) gave
+  KL 1.3-1.8 against bf16, worse than plain RTN, while GPTQ alone gave 0.008. The scripts were removed.
 - **FP8 W8A8 fails** on these inputs (KL 0.85): quantizing activations of the summed speech+text embeddings
   costs too much. Weight-only INT8 is nearly lossless. NVFP4 was not tried: llm-compressor 0.15 has no
   fused-scale mapping for `in_proj_qkv` + `in_proj_z`, which vLLM fuses.
@@ -74,7 +72,6 @@ Steps (`SNAP` = the base model snapshot directory in the Hugging Face cache):
 | W8A16 / FP8 | `prep_w8a16.py`, `prep_fp8.py` (same arguments) | data-free |
 | Capture | `$HARU_DIR/venv/bin/python capture.py $SNAP $HARU_DIR/fleurs $HARU_DIR/capture 8 768 [langs]` | GPU, ~100-150 ms per frame; two processes in parallel took about an hour |
 | GPTQ | `.venv/bin/python gptq.py $SNAP $HARU_DIR/work $HARU_DIR/capture safe 128` | ~6 min; variants `all`, `mlp`, `safe` |
-| AWQ | `awq.py ... awq-rtn` / `awq-gptq` | AWQ grid search is slow (well over an hour) and memory-hungry; run `watchdog.sh` next to it |
 | Restore unquantized tensors | `restore_unquantized.py $SNAP <dir> lm.` (Haru layout) or `model.` (text dir) | always, before gate and upload |
 | Replay check | `.venv/bin/python gate.py $SNAP $HARU_DIR/work $HARU_DIR/capture 7 fp32:lm-bf16 lm-<build> ...` | `fp32:lm-bf16` is the noise floor |
 | Live sessions | `./live.sh <label> <checkpoint dir>` | vLLM-Omni on port 8100, three seeds, stops the server afterwards |
@@ -85,8 +82,8 @@ Steps (`SNAP` = the base model snapshot directory in the Hugging Face cache):
 
 ## Gotchas
 
-- Memory: the GB10's 128 GB is shared with the production vLLM stack. Keep fp32 replays and AWQ apart, and
-  run `watchdog.sh` next to anything long.
+- Memory: the GB10's 128 GB is shared with the production vLLM stack. Never run two heavy jobs (an fp32
+  replay, a quantization) at the same time.
 - `pgrep -f` / `pkill -f` patterns match the shell that runs them when the pattern is in its own command line;
   match the process title (`^VLLM::StageEngine`) or a path prefix instead.
 - Latency numbers are only comparable when nothing else is using the GPU (a parallel job doubled them).
