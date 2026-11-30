@@ -147,29 +147,85 @@ def _load_model(recipe: Recipe, device_map: str | None):
     return AutoModelForCausalLM.from_pretrained(recipe.model.id, **model_kwargs)
 
 
+MOE_CHECK_PARTIAL = "llm-compressor's fused-MoE detection is unavailable; only parameter shapes were checked"
+
+
+def _fused_expert_parameters(model) -> list[str]:
+    """Fused expert weights, found by shape instead of by module class.
+
+    transformers' ``use_experts_implementation`` classes (hy_v3 among them) store
+    fused experts as 3-D ``gate_up_proj`` / ``up_proj`` / ``down_proj`` parameters,
+    one slice per expert. A projection the recipe can quantize is an ``nn.Linear``,
+    whose parameter is a 2-D ``<name>_proj.weight``, so the two cannot be confused.
+
+    Other fused layouts are not found: JetMoe keeps its experts in a 3-D ``weight``
+    and DBRX in 2-D ``w1`` / ``v1`` / ``w2``.
+    """
+    from compressed_tensors.offload import disable_onloading
+
+    # Only shapes and dtypes are read. Without this, a model loaded under load_context
+    # with part of it offloaded would copy every offloaded parameter to the GPU at once.
+    with disable_onloading():
+        return [
+            name
+            for name, parameter in model.named_parameters()
+            if parameter.ndim == 3 and parameter.is_floating_point() and name.rpartition(".")[2].endswith("_proj")
+        ]
+
+
 def _assert_experts_linearized(recipe: Recipe, model) -> str:
-    """Catch the silent no-op where fused MoE expert weights are never quantized.
+    """Refuse to calibrate a model that still holds fused MoE expert weights.
 
-    ``hy_v3``-style models keep routed experts as 3-D parameters. A
-    ``targets="Linear"`` recipe cannot see them, so the conversion would report
-    success while leaving every expert in bfloat16.
+    ``hy_v3``-style models keep routed experts as 3-D parameters, which a
+    ``targets="Linear"`` recipe cannot see; ``load_context = true`` turns them into
+    ``nn.Linear`` modules while loading. Two things can go wrong without this check,
+    and every recipe is stopped for both, whatever its [quant] settings:
 
-    Returns a short description of the MoE modules that were linearized, for the
-    report.
+    * llm-compressor recognises the fused modules: ``oneshot`` then linearizes the
+      loaded model itself, announced by a progress bar and a warning that this
+      project sends to the log file. No catalog output was built that way.
+    * llm-compressor does not recognise them (an expert class it has no converter
+      for): nothing linearizes them and the conversion finishes with every expert
+      left in the original precision. Only the shape scan catches this one, and
+      only for the layout described in ``_fused_expert_parameters``.
+
+    Returns a short note on the MoE modules for the report ("" for a dense model).
     """
     try:
         from llmcompressor.modeling.moe.linearize import get_linearized_moes, get_non_linearized_moes
-    except ImportError:  # pragma: no cover - private helper moved upstream
-        return ""
+    except ImportError:  # private helpers: a later llm-compressor may move them
+        get_linearized_moes = get_non_linearized_moes = None
 
-    remaining = [name for name, _ in get_non_linearized_moes(model)]
-    if remaining and recipe.quant.moe_calibrate_all_experts:
-        raise HyQuantError(
-            f"{recipe.slug}: {len(remaining)} MoE module(s) still hold fused expert weights "
-            f"(e.g. {remaining[0]}); set load_context = true in [model] so llm-compressor can "
-            f"linearize the experts before calibration"
+    recognised = get_non_linearized_moes(model) if get_non_linearized_moes is not None else []
+    if recognised:
+        name, module = recognised[0]
+        fix = (
+            f"load_context = true left {type(module).__name__} fused: llm-compressor's load-time "
+            f"linearization did not cover that class; check the llm-compressor and transformers versions"
+            if recipe.model.load_context
+            else "set load_context = true in [model] so llm-compressor linearizes the experts while loading"
         )
-    linearized = [name for name, _ in get_linearized_moes(model)]
+        raise HyQuantError(
+            f"{recipe.slug}: {len(recognised)} MoE module(s) still hold fused expert weights (e.g. {name}); {fix}"
+        )
+
+    stray = _fused_expert_parameters(model)
+    if stray:
+        # With the detection available, load_context has nothing to offer: it linearizes
+        # exactly the modules the detection finds.
+        advice = (
+            "; set load_context = true in [model]"
+            if get_non_linearized_moes is None and not recipe.model.load_context
+            else ""
+        )
+        raise HyQuantError(
+            f"{recipe.slug}: {len(stray)} parameter(s) hold fused expert weights that llm-compressor did not "
+            f"linearize (e.g. {stray[0]}); a targets=\"Linear\" recipe would leave them unquantized{advice}"
+        )
+
+    if get_linearized_moes is None:
+        return MOE_CHECK_PARTIAL
+    linearized = get_linearized_moes(model)
     return f"{len(linearized)} MoE module(s) linearized" if linearized else ""
 
 
@@ -329,6 +385,9 @@ def convert(
         moe_note = _assert_experts_linearized(recipe, model)
         if moe_note:
             slot["detail"] = moe_note
+    if moe_note == MOE_CHECK_PARTIAL:
+        # The phase table is only printed after a successful run; this has to be seen before the slow part.
+        reporter.step("note", moe_note, tag_color="\033[33m")
 
     from llmcompressor import oneshot
     from llmcompressor.logger import LoggerConfig, configure_logger

@@ -1,8 +1,8 @@
 # Hy-MT3-30B-A3B — MoE (128 routed experts + 1 shared) on `hy_v3`.
 # load_context = true is mandatory: `hy_v3` stores the routed experts as fused
-# 3-D parameters, and only the load_context hook linearizes them into the
-# nn.Linear modules that `targets = "Linear"` can quantize. Without it the
-# conversion "succeeds" while leaving every expert in bfloat16.
+# 3-D parameters, and the load_context hook linearizes them into the nn.Linear
+# modules that `targets = "Linear"` can quantize. Without it the conversion
+# stops right after the model load.
 schemes = ["w4a16", "nvfp4"]
 
 [model]

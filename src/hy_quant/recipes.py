@@ -54,8 +54,9 @@ class ModelSpec:
 
     Required for models whose experts are stored as fused 3-D parameters (e.g.
     transformers' ``hy_v3`` MoE): the hook linearizes them into plain ``nn.Linear``
-    modules, without which a ``targets="Linear"`` recipe silently skips every
-    expert.
+    modules that a ``targets="Linear"`` recipe can see. A conversion that still
+    finds fused experts after loading stops there (``quantize._assert_experts_linearized``,
+    which also lists the fused layouts it cannot detect).
     """
 
     device_map: str = "none"

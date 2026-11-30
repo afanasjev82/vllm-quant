@@ -56,6 +56,12 @@ catalog/<slug>/
      ignore = ["lm_head", 're:.*mlp\.gate$']
      ```
 
+     A model that still holds fused expert weights after loading (for example
+     `load_context = false` on `hy_v3`) stops there with a one-line error,
+     before any calibration. That check knows the layouts llm-compressor
+     recognises plus 3-D `*_proj` parameters; for any other MoE (JetMoe, DBRX,
+     remote code), confirm yourself that the experts are `nn.Linear` after loading.
+
    - `device_map = "cuda"` for models that fit on one GPU without offloading.
    - Dense models need neither `load_context` nor `pipeline`.
    - Keep `ignore = ["lm_head"]`: for translation models the vocabulary is huge
@@ -72,9 +78,10 @@ catalog/<slug>/
    uv run hy-quant list                        # entry appears, status "missing"
    ```
 
-   `--dry-run` prints exactly what `oneshot` will receive. Read it: a wrong
-   `pipeline` or a missing `moe_calibrate_all_experts` is visible there and
-   nowhere else before a multi-hour run.
+   `--dry-run` prints the plan. Read it: a wrong `pipeline` is visible there
+   and nowhere else before a multi-hour run. `moe_calibrate_all_experts` is
+   listed only when the recipe states it; llm-compressor 0.15 calibrates all
+   experts by default either way.
 
 6. **Convert and publish:**
 

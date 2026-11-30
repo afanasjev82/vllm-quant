@@ -110,8 +110,21 @@ After each convert: the output's `calibration.json` exists, `hy-quant list` says
 ## Facts worth not rediscovering
 
 - Both 30B MoE recipes need `load_context = true` so llm-compressor linearizes the
-  fused 3-D expert weights. The pipeline aborts on a surviving fused MoE module
-  only when the recipe also sets `moe_calibrate_all_experts = true`.
+  fused 3-D expert weights. Every conversion stops right after the model load when
+  fused expert weights are left, whatever the recipe's `[quant]` settings (before
+  2026-11-28 only recipes with `moe_calibrate_all_experts = true` were checked).
+  The check is llm-compressor's detection plus a scan for 3-D `*_proj` parameters;
+  fused layouts with other names (JetMoe's 3-D `weight`, DBRX's `w1`/`v1`/`w2`) pass it.
+- llm-compressor 0.15's `oneshot` linearizes fused experts it recognises by itself
+  when the model was loaded without `load_context` (a warning in the log file and
+  a "Linearizing experts" progress bar). hy-quant stops before that path is taken.
+- llm-compressor 0.15's `oneshot` defaults `moe_calibrate_all_experts` to true, and
+  hy-quant forwards the argument only when the recipe sets it to true. Neither
+  leaving the flag out nor writing `false` turns all-expert calibration off.
+- `load_context` leaves its weight-name mapping registered for the model type.
+  A plain `from_pretrained` of a `hy_v3` checkpoint later in the same process
+  loads randomly initialised experts (transformers prints a LOAD REPORT with
+  MISSING keys, nothing fails). Use a fresh process for an unquantized baseline.
 - `hy_v3` = Hy-MT2/Hy-MT3-30B-A3B; `hunyuan_v1_dense` = the 7B models. The two
   families have different tokenizers and chat templates; the hy_v3 template only
   writes the end-of-sequence token in training mode, so `calibration.render_row`

@@ -184,18 +184,31 @@ tags = ["hy-mt4", "w4a16", "gptq", "marlin", "vllm", "translation"]
 
 Some MoE implementations (transformers' `hy_v3`, i.e. Hy-MT2-30B-A3B and
 Hy-MT3-30B-A3B) store routed experts as **fused 3-D parameters**, not
-`nn.Linear`. A `targets = "Linear"` recipe cannot see those, so a conversion can
-"finish" while every expert stays in bfloat16.
+`nn.Linear`. A `targets = "Linear"` recipe cannot see those.
 
 `load_context = true` loads the model inside `llmcompressor.utils.load_context()`,
 which linearizes the experts into `mlp.experts.<i>.{gate,up,down}_proj` Linear
-modules that the recipe can quantize. After loading, a recipe that sets
-`moe_calibrate_all_experts = true` verifies that no fused MoE module is left and
-refuses to continue otherwise; without that flag nothing checks it.
+modules that the recipe can quantize. After loading, every conversion checks
+that no fused expert weights are left and stops with a one-line error otherwise,
+before any calibration. The check is llm-compressor's own detection plus a scan
+for 3-D `*_proj` parameters, the layout of transformers' standard fused-expert
+classes (`hy_v3` among them):
+
+- Fused experts that llm-compressor recognises would otherwise be linearized by
+  `oneshot` after the load, announced only by a progress bar and a warning in
+  the log file. No catalog output was built that way.
+- Fused experts in a class llm-compressor has no converter for would otherwise
+  stay in the original precision while the conversion reports success. Only the
+  shape scan catches those. An expert layout with other parameter names is not
+  detected: JetMoe (a 3-D `weight`) and DBRX (2-D `w1`/`v1`/`w2`) would still
+  convert "successfully" with their experts unquantized.
 
 Fused-expert recipes also use `pipeline = "sequential"` (layer-by-layer
-onloading, so a 30B model fits on one GPU) and `moe_calibrate_all_experts = true`
-(so every expert sees calibration data, not only the popular ones).
+onloading, so a 30B model fits on one GPU) and state
+`moe_calibrate_all_experts = true` (every expert sees calibration data, not only
+the popular ones). That is also llm-compressor 0.15's default, and hy-quant only
+forwards the value `true`, so a recipe cannot turn it off; the flag only makes
+the `--dry-run` plan say it. (The MoE card templates mention it as fixed text.)
 
 ## Schemes
 
