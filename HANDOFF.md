@@ -10,7 +10,11 @@ keeping for the next conversion.
   `VLLM_QUANT_*` (were `HY_QUANT_*`), Docker wrapper `./vq` (was `./hq`), job containers
   `vq-…`, image `vllm-quant:latest`. The catalog grew past Hy-MT (see `experiments/`).
 - **Docker is the default way to run it** (README, "Running in Docker"): only Docker
-  and the NVIDIA container toolkit on the host. The native `.venv` still works
+  and the NVIDIA container toolkit on the host. Validated 2026-11-30 with a real
+  `./start.sh convert hy-mt3-7b -s w4a16` (GPU, about 20 min): same calibration fingerprint as
+  the published build, 88.7% identical 4-bit codes (GPTQ is not bit-reproducible on GPU) and
+  perplexity 12.06 against 12.24 for the published build (bf16 11.84) on 160 opus-100
+  validation pairs. The native `.venv` still works
   (`uv sync --locked`) and was rebuilt after the rename.
 - **Local outputs were deleted** on 2026-11-30 after every one was hash-checked against
   its Hub repo, so `vllm-quant list` reports all six as `missing`. That is expected; the
